@@ -1,17 +1,27 @@
 # Spaceboy CLI
 
-**Your agent builds it. Spaceboy runs it.**
+**The command line your coding agent uses to ship.**
 
-`spaceboy` is the command line that coding agents such as Claude Code, Codex
-and Cursor use to build and ship apps on [Spaceboy](https://spaceboy.ai). From
-a terminal or an agent it gives a project sign-in, a Postgres database with
-migrations, functions with public HTTPS endpoints, storage, mail, deploys,
-logs and secrets. Every command is non-interactive, takes `--json`, and exits
-with a meaningful code.
+Claude Code, Codex and Cursor can write a whole app on your machine.
+[Spaceboy](https://spaceboy.ai) is where it runs. With this CLI your agent
+gives the app a Postgres database, sign-in, backend functions, file storage
+and email, and puts it on a real URL:
 
-This repository holds the CLI's source code under the MIT licence. The hosted
-Spaceboy platform the CLI talks to is a commercial service and is not open
-source; using it is governed by the [terms of service](https://spaceboy.ai/legal/user-agreement).
+```bash
+spaceboy start --name my-app            # a project and a full-stack starter
+spaceboy push                           # live on a development URL
+spaceboy deploy --target production     # publish it
+```
+
+It is built for an agent to drive. Every command runs without prompts, takes
+`--json`, and exits with a meaningful code. When a command is refused, the
+error names the next command to run.
+
+**What is open source.** This repository is the CLI's source code, under the
+MIT licence. The Spaceboy platform it talks to is a hosted commercial service
+and is not open source ([terms](https://spaceboy.ai/legal/user-agreement)).
+Building is free; a published project is $10 a month. The Spaceboy name and
+rocket mark are trademarks and are not covered by the licence.
 
 ## Install
 
