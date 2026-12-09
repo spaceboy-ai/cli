@@ -1,0 +1,462 @@
+# Changelog
+
+## 0.10.0 (unreleased)
+
+Added
+
+- Leave with your data. `spaceboy db export` downloads an environment's whole
+  database (schema and data, one consistent snapshot) as a `.sql.gz` file
+  that `psql` restores into any Postgres. `spaceboy storage files` lists the
+  environment's uploaded files and `spaceboy storage export` downloads them
+  all into a folder (run it again to resume; checksums are verified).
+  `spaceboy repo clone [--mirror]` clones the project's repository with its
+  full history. Production data needs the organisation owner and an explicit
+  `--target production`; the command prints what it will export and how big
+  before it starts.
+- `spaceboy build --confirm-charge <usd>`: where phone builds are charged per
+  minute of runner time (organizations billed per published project, once
+  Spaceboy turns them on), the per-minute price stated back. Without it the
+  command exits 4 with `CHARGE_CONFIRMATION_REQUIRED`, the price and the full
+  command, and starts nothing.
+- `spaceboy build-logs ios|android`: a build's log (the latest build of the
+  project, or `--build <id>`), with known credential patterns and the build's
+  stored secrets masked; what your own code prints in another form is not.
+
+## 0.9.0 (2026-12-05)
+
+Added
+
+- `push` remembers secret-shaped warnings you have already acknowledged. A
+  later push whose warnings are all ones you accepted before continues and
+  says how many and in which files. The memory lives in
+  `~/.spaceboy/acknowledged/<project>.json`, outside the project, and is never
+  sent to the server. New, changed or repeated findings still stop the push;
+  `--json` carries `acknowledgedFromMemory`.
+- `spaceboy deploys --log --raw` prints the build log's bytes untouched.
+- `spaceboy connections list | attach | detach | check | revoke | audit`:
+  see and use the third-party connections a person has authorised in the
+  console, from the terminal.
+- `spaceboy integrations elevenlabs connect|status|disconnect`: bring your
+  own ElevenLabs key. The key comes from `--key-file`, stdin or a hidden
+  prompt and is never printed; AI apps use it from their next deploy.
+- `spaceboy integrations stripe connect --development`: connect a Stripe
+  test-mode key for development deploys only, so development runs real Stripe
+  test checkout. Live keys are refused; production never uses this key.
+- `spaceboy integrations signin <method> connect|status|disconnect` (google,
+  apple, github, facebook, discord, x, linkedin): connect the OAuth client
+  behind an app's "Continue with ..." button. Production deploys of an app
+  that lists such a method are refused until its credentials are connected;
+  the refusal names this command. Development deploys are not affected.
+  `disconnect` says plainly that deployed apps keep using the client until
+  they are redeployed (`--json`: `takesEffect: "next_deploy"`), and that
+  stopping it now means deleting or rotating it at the provider.
+- `spaceboy orgs members list|invite <email>|remove <email>`: the console's
+  Team page from the CLI (`--org`, `--json`).
+- `spaceboy environments keep-warm <environment>`: show or set always-on for
+  a production environment (`--functions`, `--off`, `--confirm-charge`). It
+  shows the price first and charges only the amount you confirm.
+- `spaceboy kernel upgrade --plan` (same as `--dry-run`): lists every starter
+  file the upgrade would touch (applies on its own, merges cleanly, conflicts,
+  already current), the contract bump, and project edits the kernel keeps
+  changing.
+- `spaceboy kernel upgrade` now moves a project's kernel forward in place:
+  push the merged tree and the project's starter baseline moves with it.
+  `kernel status` and `projects show` print `starter: v13, ...`.
+- `spaceboy kernel status` (project id now optional) and `projects show` say
+  early when a project is behind the kernel a new project requires, and `push`
+  prints the warning in full.
+- `spaceboy deploys --deploy <id>` shows where time went inside each stage,
+  with sub-steps (for example `CLONING: launch:machine-start 41.2s, clone
+  2.1s`); `--json` adds `stageTimings[].steps`. It also says when only part
+  of the backend rebuilt (`partial-backend`, `config-only`,
+  `no-backend-change`) and shows why a deploy is waiting.
+- `spaceboy mail test-inbox --show html|text` prints the rendered email.
+- `spaceboy mail status` and `mail quota` explain sending limits, how to
+  raise them, and when they reset.
+- `spaceboy logs --severity info` also shows ordinary lines.
+- `orgs create --no-default` keeps your current default organization.
+- `projects adoption cancel` accepts `--project`; with no id it cancels the
+  project's pending adoption.
+
+Changed
+
+- A failed deploy shows its reason first, and the build's own output lines are
+  marked with "| " so they are easy to tell from the platform's explanation.
+- The server now requests the deploy as soon as your push merges. A `push`
+  killed part-way no longer leaves the merge without a deploy, and pushing
+  again attaches to the deploy already running instead of starting a second
+  one.
+- `push` stops before uploading when you have uncommitted changes (exit 1,
+  `UNCOMMITTED_CHANGES`, listing the files). Pass `--allow-dirty` (or
+  `--yes`) to continue.
+- `push` supersedes your own earlier adoption that merged nothing and says so;
+  someone else's still stops the push with the exact cancel command.
+- `push` lists changed trusted kernel files (workflows, `.gitleaks.toml`,
+  kernel contract capabilities) in its warning summary.
+- Production deploy refusals name the failing jobs and steps. `init` prints
+  the next steps for the checkout it made.
+- Refusing a Stripe test key for production now points to
+  `integrations stripe connect --development`.
+- `kernel.contract_version_unsupported` states the size of the upgrade and
+  names `kernel upgrade --plan`.
+
+Fixed
+
+- `deploys --log` on a terminal no longer prints terminal control sequences
+  from the build output. Piped output and `--raw` are unchanged.
+- `push`, `deploy` and adoption waits no longer hang on a stalled
+  connection. Every API call has a timeout (120 s; status reads 5 s), so a
+  finished deploy shows within about 10 s. A bad status read is retried for
+  up to 15 minutes, then the command stops with the adoption id and how to
+  check it. An upload with no progress for 60 s is retried, then the command
+  exits 1 saying nothing was merged and how to cancel the adoption. If the
+  deploy request gets no answer after a merge, `push` says the code is merged
+  and how to check.
+- `kernel upgrade` works with real kernel stamps (`rt-` plus 20 hex); the
+  server used to reject all of them. An unrecognised stamp is reported as a
+  platform fault with a reference.
+- `logs` prints a note for entries without a message instead of an empty line.
+
+## 0.8.0 (2026-12-01)
+
+
+Secrets (friction log 54; key handoffs). The API now expects 0.8.0
+(`x-repobot-min-cli-version`): older CLIs are refused, with an upgrade
+message, when they would replace a name that holds per-environment values.
+
+- Deploy stage times (friction log 59): a finished `deploy`, `push` and
+  `deploys --deploy` print how long each stage took ("Stage times: CLONING
+  1m26s, ..., DEPLOYING_BACKEND 6m43s; total 9m47s"), and
+  `deploys --deploy --json` adds `stageTimings`. The DEPLOYING_BACKEND
+  progress line no longer promises "1 to 2" minutes: it says 2 to 8.
+- Deploy notices: `deploy`, `push` and `secrets set --deploy` print a
+  deploy's warnings after the result (code, what is wrong, `Fix:` command,
+  `Docs:` link), and `--json` adds them as `notices`. The first is
+  `SIGN_IN_MAIL_KERNEL_TOO_OLD`. An API without notices gives none.
+- A secret applies on the next *successful* deploy, even one with no code
+  change; a deploy whose secrets cannot be prepared now fails instead of
+  shipping the old ones.
+- Values arrive byte for byte: JSON, `#`, `=`, `$`, backslashes, quotes and
+  multi-line PEM keys. No base64 workaround is needed. Leading and trailing
+  whitespace is trimmed (a pasted trailing space or line break breaks most
+  keys); `--no-trim` keeps it. `secrets set` refuses, before sending, what
+  cannot be carried (NUL, over 8192 characters, empty).
+- `secrets set NAME --environment development` sets every development
+  environment (yours, teammates', ones created later); `production` the
+  same for production; an environment id sets one environment only; `all`
+  sets one value everywhere. Each environment takes its own value, then its
+  class's, then `all`. Without `--environment`: `all` once the project is
+  published, before that development only.
+- `secrets list` shows each environment: set or not, where the value comes
+  from, a fingerprint (a keyed hash; owners and admins only) and when it
+  changed. `secrets unset NAME [--environment ...]`, `secrets doctor`
+  (declared in env.manifest.json but missing; same or different values;
+  production's credential reaching development; values to re-set).
+- `secrets set` prints what changed per environment and whether a redeploy
+  is needed; `--deploy` does it. The value comes from stdin, or a hidden
+  prompt on a terminal that keeps a pasted multi-line value whole (finish
+  it with Ctrl-D).
+- Development secrets no longer need a published project; production ones
+  still do (refusal code `NOT_PUBLISHED` with the price and the command).
+- `spaceboy environments list` (`envs`): ids, names, targets, URLs, status.
+  `--environment development|production` works wherever an environment id
+  is taken.
+- Deploy waits ride out API outages (friction log 60): a status read that
+  fails with a network error, HTTP 5xx/429 or a non-JSON gateway page is
+  retried with backoff for the rest of `--timeout` instead of ending
+  `push`/`deploy` with exit 1 while the deploy carries on. The exit code and
+  `--json` result are the deploy's own outcome. A wait that ends without one
+  gives `error.code` `DEPLOY_WAIT_TIMEOUT` or `DEPLOY_STATUS_UNKNOWN` and, as
+  `error.action`, `spaceboy deploys --deploy <id> --wait`: the new way to
+  resume waiting on a deploy (exit 0 only on `SUCCEEDED`). Network and 5xx
+  failures now carry `error.code` `API_UNAVAILABLE`.
+
+### Payments and publishing
+
+- `deploy --target production` of a project nothing pays for prints the
+  one card link for a person (project, organisation, price, renewal),
+  waits until the payment provider confirms it (a heartbeat at least every
+  30 s; `--payment-timeout`, default 30 min) and continues the deploy by
+  itself, ending with a receipt line and the live URL. `--no-wait-for-payment`
+  exits 4 instead (`PAYMENT_REQUIRED`, link in `error.action`). This applies
+  to organisations on the earlier plans too.
+- `spaceboy billing wait --project <id>` re-attaches to a pending payment
+  (the same link); `billing publish` only pays and names the deploy command
+  to run next.
+- With a card on file there is no link: the deploy exits 4
+  (`CHARGE_CONFIRMATION_REQUIRED`) with the complete command including
+  `--confirm-charge <price>`. Nothing is charged to a card on file without
+  that confirmation; a confirmed charge prints a receipt line.
+- Exit codes: `4` payment, permission or plan refusal (with `code`,
+  `amountUsd`, `nextCommand`, `url`); `5` paused by the platform
+  (`CUSTOMER_CODE_PAUSED`: new deploys, builds and workspaces are
+  temporarily paused for the organisation); `6` timed out waiting for a
+  payment (nothing charged or deployed; re-attach with `billing wait`).
+  Refusal format: docs/billing-refusals.md.
+- Development deploys are free for every app (sign-in and database
+  included) within the organisation's free development limits; a refusal
+  names the limit it hit.
+
+### Deploys
+
+- A deploy to an environment that is already deploying queues behind the
+  running one (bounded wait, visible position) instead of silently
+  following a deploy of an older commit.
+- A failed deploy shows its stage, class and reason, and the command for
+  its log; `deploys` shows what created each deploy (`trigger`) and whether
+  the backend was deployed or skipped as unchanged (with the commit
+  serving it). `push` says when production deploys automatically (only
+  when `repobot.deploy.json` sets `"autoDeployProduction": true`).
+
+### Test personas and `app verify`
+
+These were listed under 0.7.0 by mistake; the published 0.7.0 does not
+have them.
+
+- `spaceboy app verify [--env dev|prod] [--file <path>] [--step <text>]`
+  runs the smoke steps in the project's `spaceboy.verify.json` against the
+  deployed app: PASS/FAIL per step, a `--json` report, exit 0 all passed, 1
+  a step failed, 2 the file is invalid. Signed-in steps run as test personas
+  declared in the same file. On production only the steps with no sign-in
+  that are not mutations run; the rest are reported as skipped.
+- `app signin --persona <name>` and `app request --persona <name>`: a
+  15-minute TEST session for a declared persona
+  (`<persona>@<deploy-slug>.dev.spaceboy.test`), with its roles, which the
+  app maps to a member in its persona seed. Development only. The platform
+  no longer mints a session for any address outside the reserved test
+  domain, so `app signin --email` without `--send-code`/`--code` now
+  refuses a real address.
+- Personas are the ones the committed `spaceboy.verify.json` declares (the
+  platform records them at each deploy and signs exactly their roles); a
+  persona with the `operator` role needs an organisation owner or admin.
+  `app personas reset` deletes persona users on development;
+  `app test-sessions disable|enable` (owners and admins) stops or resumes
+  minting.
+- `app verify` takes production rules from the environment's real mode, not
+  `--env`; classifies GraphQL steps with the GraphQL parser (only a single
+  query runs on production); never follows redirects or leaves the app's
+  hosts; and never prints values the app returned.
+
+### Compatibility
+
+- Needs the platform release that carries these APIs. Against an older
+  API, the new secrets, payment-wait and deploy-queue commands fail with
+  an unknown-field error; publish this version only after the platform
+  release is live.
+- Older CLIs keep working against the new API: they print a one-time
+  upgrade note (the API advertises 0.8.0) and are refused only when they
+  would replace a secret that holds per-environment values.
+
+## 0.7.0 (2026-11-28)
+
+Fixes from building products on Spaceboy (friction log entries 3, 4, 5, 11).
+
+- The bare `spaceboy` banner is in the site's style: the pixel rocket and
+  the lowercase name, the tagline, and quickstart commands behind a lime `$`
+  (no gradient, no emoji). The success tick is lime and the failure cross is
+  bold in the terminal's own colour; help titles are bold. Colour still only
+  on an interactive terminal without `NO_COLOR`.
+- `spaceboy kernel upgrade [--dry-run] [--base <commit>] [--allow-delete <path...>] [--branch <name>]`:
+  brings a checkout onto the starter its project requires (the fix for a
+  push refused with `kernel.contract_version_unsupported`). It downloads the
+  project's starter and merges it on a new branch, with the starter you
+  began from as the base. A base is used on its own only when verifiable:
+  `spaceboy init` (into an empty folder) and each upgrade record their
+  starter tree, and the commit must still be exactly that tree (a squashed
+  or rebased upgrade is not trusted). Otherwise `--base` is required and
+  each deletion needs `--allow-delete <path>`. Never with uncommitted
+  changes, never forced, no git hooks, never over an untracked or ignored
+  file or inside a nested repository; `--dry-run` writes nothing, `.git`
+  included. Conflicts are listed file by file with guidance, and the
+  project's check scripts are printed. `push` and `projects adopt` name the
+  exact command (and return it as `error.action`) when the preflight
+  refuses an older contract.
+- `push` lists each possible secret the preflight found as
+  `path:line  rule  excerpt`, the value redacted (none of it under 20
+  characters; at most the first 4 and last 2 above). The preflight no
+  longer flags a UUID or short readable slug under `Idempotency-Key`, or a
+  value that is wholly a placeholder (`your_api_key_here`, `xxxx`,
+  `sk_test_...`, `changeme`); provider keys, provider-prefixed idempotency
+  values and high-entropy values under secret-like names are still caught,
+  in docs files too.
+- `deploy` says in the first line of its help that it redeploys what is
+  already hosted, and `push` that it ships new commits. Run from a linked
+  checkout, `deploy` warns (stderr, and `unshippedLocalWork` in `--json`)
+  when the folder has commits since the last push or uncommitted changes,
+  with the `push` command that ships them; it never blocks the deploy.
+- `spaceboy integrations stripe connect|status|disconnect`: connect a
+  Stripe secret key from the CLI (stdin or a hidden prompt only, never an
+  argument, never echoed), see which key production uses, remove one.
+  Replacing the key production uses asks first (`--replace` without a
+  terminal) and says live deployments keep the old key until their next
+  deploy; a test-mode key is refused unless
+  `--allow-test-key-in-production`.
+  The production refusal for a payments app without a key now names the
+  project's Connections page and this command (it pointed at an
+  organization page that no longer has Stripe). `push` shows the
+  preflight's note when the project declares `PAYMENTS`, and
+  `billing publish` says before buying that production will need a key.
+- `secrets`, `secrets set`, `domains` and `domains add` say in their help
+  that they need a published project. Their refusal in an organization with
+  none names the project and the exact `spaceboy billing publish --project
+  <id>` command (also `error.action`); the quickstart says so up front.
+
+## 0.6.0 (2026-11-26)
+
+Spaceboy Mail.
+
+- `spaceboy mail` manages an environment's email through the platform mail
+  gateway: `status`, `quota`, `mode [held|redirect|live]` (live needs
+  `--confirm "send live mail"`), `send` (a test message; exit 1 when refused
+  or failed), `log` / `tail` (`--follow` polls every 5 s; NDJSON with
+  `--json`), `show`, `suppressions list|add|remove` (`--project` for an
+  entry that applies to one project; organization-wide entries take an owner
+  or admin), `rotate-token` (owner or admin: the old MAIL_TOKEN is refused at
+  once, redeploy to install the new one), and `domains
+  list|add|check|status|bind|unbind|remove` (`verify` aliases `check`;
+  `check --wait` polls until ACTIVE). `status` and `quota` count recipients
+  (to, cc and bcc), first-time recipients, and received mail against its own
+  limit. Sign-in mail always shows a redacted body. Received mail is printed
+  with control characters stripped and an untrusted-input notice; `--json` is
+  unaltered.
+
+Cold-start usability fixes (a fresh agent, the website only).
+
+- The CLI says which backend it talks to when it is not production: a line
+  at the top of `whoami` (and `environment`/`apiUrl` in `--json`), and at
+  the top of `start` and `push` output, for example
+  `Spaceboy (development): api.dev.spaceboy.ai`. Dashboard deep links and
+  the quickstart URL follow the same environment.
+- `logs --since` accepts ordinary durations (`15m`, `1h`, `6h`, `2d`, `1w`,
+  up to `30d`), mapping to the window the API serves and filtering the rest
+  client-side. The error now lists valid values and suggests the nearest.
+- `deploy`/`push` print a time expectation when the first backend deploy
+  starts (`DEPLOYING_BACKEND`, ~5 minutes) and a heartbeat line each minute
+  while a stage is slow, instead of going silent.
+- `push` output puts the result last and marked in text mode (`Result:`,
+  `URL:`) and first in `--json` (`status`, `url`); preflight INFO findings
+  (e.g. "possible secret" in untouched starter files) are counted, not
+  listed. Checks-on-main are mentioned only when a CI run has a verdict.
+- `app request` retries for ~1 minute while a fresh deploy's endpoint is
+  not reachable yet (one clear line) instead of surfacing a raw 401, and
+  explains a "no authenticated application user" result with the sign-in
+  that fixes it.
+- `app signin --email <you> --send-code` then `--code <code>` signs in
+  through the deployed app's own sign-in for a real application user; the
+  session is kept privately and refreshed for later `app request` calls.
+  `app signout` forgets it; `app request --test-identity` forces the old
+  synthetic identity.
+
+## Unreleased
+
+- `spaceboy --help` no longer lists the commands of Spaceboy's earlier
+  product (`setup`, `agent`, `task`, `tasks`, `plan`, `session`, `preview`,
+  `theme`, `ask`, `confirm`, `actions`, `runs`, `integrations`). They still
+  run, with a one-line notice on stderr; `--json --version` still lists them.
+- The bare `spaceboy` banner and `orgs create` point at `spaceboy start`,
+  not `setup start` or `agent message`.
+- `deploy --target production` says up front when the checks on main are
+  red (with the run URL). A refused production deploy (`CI_RED`) exits 1
+  at once with the commit, run URL and failing jobs as `error.details` and
+  `spaceboy cicd --project <id>` as `error.action`.
+- `push` ends with the state of the checks on main (`checks` in `--json`).
+
+## 0.5.0 (2026-11-25)
+
+The first release after 0.3.1 on npm; it includes everything listed under
+0.4.0, which was never published. The API's minimum stays 0.4.0.
+
+### New
+
+- `spaceboy start [--name] [--dir] [--template full-stack]`: from
+  installed to ready in one command (log in if needed, create an
+  organization if there is none, create a project, download it into a new
+  folder, print the next step). Never prompts; without a terminal a needed
+  login exits 3 with the approval link, and the rerun resumes that login.
+  Re-running in a folder it set up creates nothing.
+- `--template full-stack` (on `start` and `projects create`) names the
+  full-stack starter (key `repobot-auth`).
+- `spaceboy --version --json`: the version and the list of commands.
+- An unknown command exits 2 with a clear message, even with `--help`
+  after it (0.4.0 printed the root help and exited 0).
+- `init` waits for a just-created project's repository (up to about three
+  minutes) instead of refusing with "not ready yet".
+- `spaceboy init --project <id>`: download the project's code (its
+  full-stack starter) into an empty folder as a git checkout linked to the
+  project (`.spaceboy/project.json`, kept out of git).
+- `spaceboy push`: preflight, commit and pull request, merge into main and
+  deploy to development in one command, then print the app, GraphQL and
+  function URLs. Stops before merging on blocking problems or unacknowledged
+  warnings (`--acknowledge <digest>`); `--no-deploy` stops after the merge.
+- `spaceboy projects delete <id> --yes`.
+
+### Changed
+
+- `spaceboy deploy` defaults to `--target development` (was production),
+  and inside an `init` folder `--project` is optional.
+- A succeeded `deploy` prints the GraphQL URL and the base URL of the
+  environment's HTTP functions; `--json` adds them as `endpoints`.
+- The `undeploy` warning no longer mentions a $10/month environment fee;
+  no such fee is charged.
+- Every project-scoped command takes its project from `--project`, else
+  the folder's `spaceboy init` link, else exits 2 naming both (`build`,
+  `builds`, `build-cancel`, `deploys`, `deploy-cancel`, `undeploy`,
+  `reviews`, `domains add`, `cicd`, `theme`, `task`, `plan run`,
+  `projects adopt` and `projects adoption list` required `--project`).
+- `undeploy` requires `--target` (it defaulted to production);
+  `deploy-cancel` defaults to development, like `deploy`.
+- `push` that stops on preflight warnings cancels its own unconfirmed
+  adoption, so the printed `spaceboy push --acknowledge <digest>` (which
+  now repeats `--project`/`--source`/`--target`) works as printed, and
+  ends with a one-line-per-kind summary of the warnings. A pending
+  adoption left by an earlier run is named with the exact command that
+  clears it, before anything is uploaded.
+- `billing buy site|app` takes `--project` (default: the init link): the
+  API sells slots per project and refused every checkout without one.
+  `--wait` watches the project until it is covered. A deploy's paywall
+  error now prints `spaceboy billing buy app --project <id> --wait`.
+
+## 0.4.0 (never published)
+
+The Spaceboy API has expected at least this version since 2026-08-29.
+
+### New
+
+- `spaceboy secrets list | set | delete`: custom secrets for a project's
+  deployed environments. Values are write-only and can be piped on stdin.
+- `spaceboy logs`: runtime WARNING and ERROR entries of a deployed
+  environment's functions, by `--project`/`--target` or `--environment`,
+  with `--since 24h|7d|30d`, `--severity` and `--search`.
+- `spaceboy db tables | migrations | query`: a deployed environment's
+  Postgres schema, applied migrations, and one SQL statement at a time
+  (`--write` for statements that change data).
+- `spaceboy projects adopt` and `projects adoption show | confirm | accept |
+  reject | cancel | list`: bring a starter-shaped git checkout into a
+  project as one commit plus a pull request, after a preflight report.
+- `spaceboy domains add --function <export>` serves one HTTP function from
+  a custom hostname; `--output <name>` serves an additional web output.
+- `spaceboy actions write` (Spaceboy's workspace agent only).
+
+### Changed
+
+- Billing commands follow the offerings model: `billing buy site | app |
+  business` and `topup`, with the $20/month app price.
+- The stale-CLI warning names the exact version npm serves, or says that
+  none newer is published, instead of always advising
+  `npm install -g @spaceboy-ai/cli`.
+- `projects adopt` retries the archive upload up to three times on network
+  errors, timeouts, throttling and server errors.
+- Paywall and quickstart wording matches what the platform charges, and
+  today's publish refusal ("publishes as a Premium app", "This template is
+  Premium") again carries `error.action` = `spaceboy billing buy app`.
+- README rewritten for coding agents.
+
+## 0.3.1
+
+- First release published by the tag-triggered workflow, with npm
+  provenance. Same code as 0.3.0.
+
+## 0.3.0
+
+- First release as `@spaceboy-ai/cli` with the `spaceboy` binary
+  (`repobot` stays as an alias).

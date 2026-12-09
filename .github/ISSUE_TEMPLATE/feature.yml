@@ -1,0 +1,20 @@
+name: Feature request
+description: Something the CLI should do.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you or your agent are trying to do, and why the CLI cannot do it today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you propose
+      description: The command, flags and output you would like.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What you do today instead

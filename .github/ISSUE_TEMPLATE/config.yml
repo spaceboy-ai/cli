@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security problem
+    url: https://spaceboy.ai/legal/trust
+    about: Email security@spaceboy.ai privately. Please do not open a public issue.
+  - name: Documentation
+    url: https://spaceboy.ai/docs
+    about: Guides and reference for Spaceboy.

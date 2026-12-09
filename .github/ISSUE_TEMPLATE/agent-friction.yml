@@ -1,0 +1,39 @@
+name: Agent friction
+description: A coding agent got stuck, guessed, retried or needed a person where it should not have.
+labels: [agent-friction]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Agents may file this themselves. Remove API keys, secret values and personal data first.
+  - type: input
+    id: version
+    attributes:
+      label: CLI version
+      description: Output of `spaceboy --version`
+    validations:
+      required: true
+  - type: input
+    id: agent
+    attributes:
+      label: Agent
+      placeholder: Claude Code, Codex, Cursor, other
+  - type: textarea
+    id: goal
+    attributes:
+      label: What the agent was trying to do
+    validations:
+      required: true
+  - type: textarea
+    id: friction
+    attributes:
+      label: What got in the way
+      description: The commands, their `--json` output and exit codes, and what the agent did next (guessed, retried, asked its person, gave up).
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: better
+    attributes:
+      label: What would have helped
+      description: For example a clearer error, an `action` with the next command, a flag, or a line in the docs.
