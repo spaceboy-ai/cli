@@ -1,6 +1,6 @@
 {
   "name": "@spaceboy-ai/cli",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "Your agent builds it. Spaceboy runs it. Spaceboy: the CLI for agents to build and host full-stack apps, with sign-in, Postgres, functions and deploys from one CLI. Non-interactive, --json output, meaningful exit codes.",
   "type": "module",
   "license": "MIT",

@@ -199,8 +199,10 @@ export async function startAdoption(options: {
     source: string
     label?: string
     kernelBase?: string
+    /** Already packed by the caller (push compares it with what is merged); cleaned up here. */
+    packed?: PackedSource
 }): Promise<GqlRepoAdoption> {
-    const packed = packSource(options.source)
+    const packed = options.packed ?? packSource(options.source)
     try {
         const label = options.label ?? packed.label
         const created = await graphqlRequest<CreateRepoAdoptionData>(createRepoAdoptionMutation, {
@@ -510,7 +512,7 @@ function printAdoption(adoption: GqlRepoAdoption): void {
     }
 }
 
-interface PackedSource {
+export interface PackedSource {
     path: string
     byteSize: number
     sha256: string

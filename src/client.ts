@@ -11,11 +11,14 @@ import { resolveApiUrl, resolveConfig } from "./config.js"
 import {
     CreateUsageTopUpCheckoutSessionData,
     CurrentUserData,
+    PollCliLoginData,
     UsageSummaryData,
     createUsageTopUpCheckoutSessionMutation,
     currentUserQuery,
+    pollCliLoginMutation,
     usageSummaryQuery,
 } from "./operations.js"
+import { PersonApprovalRefusal, personApprovalRefusalOf, waitForPersonApproval } from "./personApproval.js"
 import { printDiagnostic } from "./output.js"
 import { CLI_VERSION, compareVersions } from "./version.js"
 
@@ -36,6 +39,8 @@ interface GraphqlErrorShape {
         appleKeyRejection?: string
         /** A connections refusal (server Services/Connection): stable code, url, next command. */
         connectionRefusal?: { code: string; url?: string; nextCommand?: string; [key: string]: unknown }
+        /** An action that destroys production data needs a person's approval (enforced by the server). */
+        personApproval?: PersonApprovalRefusal
     }
 }
 
@@ -262,6 +267,8 @@ export interface GraphqlRequestOptions {
     unauthenticated?: boolean
     /** Internal: this is already the retry without OPTIONAL_NEWER_FIELDS. */
     withoutNewerFields?: boolean
+    /** Internal: the repeat of a request a person approved (x-spaceboy-approval-token). */
+    approvalToken?: string
     /**
      * Give up on the request (connection, response and body) after this many
      * milliseconds with a TransientApiError. Default: apiRequestTimeouts.defaultMs.
@@ -338,6 +345,10 @@ export async function graphqlRequest<T>(
         "x-repobot-client": "cli",
         "user-agent": `spaceboy-cli/${CLI_VERSION}`,
         ...(config !== undefined ? { authorization: `Bearer ${config.token}` } : {}),
+        // This CLI shows a person an approval link and waits for it
+        // (personApproval.ts); the token rides on the repeated request.
+        "x-spaceboy-person-approval": "link",
+        ...(options.approvalToken !== undefined ? { "x-spaceboy-approval-token": options.approvalToken } : {}),
     }
     const accountId = options.accountId ?? config?.accountId
     if (accountId && config !== undefined) {
@@ -408,7 +419,22 @@ export async function graphqlRequest<T>(
     if (firstError) {
         const input = (variables?.["input"] ?? undefined) as { projectId?: unknown } | undefined
         const projectId = typeof input?.projectId === "string" ? input.projectId : undefined
-        throw await cliErrorForGraphqlError(firstError, accountId, projectId)
+        const error = await cliErrorForGraphqlError(firstError, accountId, projectId)
+        const approval = personApprovalRefusalOf(error)
+        if (approval !== undefined && options.approvalToken === undefined) {
+            // One link, one wait, then the same request again with the
+            // approval: the person approves exactly this request.
+            await waitForPersonApproval(approval, {
+                poll: async (approvalToken) =>
+                    (await graphqlRequest<PollCliLoginData>(pollCliLoginMutation, { input: { deviceCode: approvalToken } }, { unauthenticated: true }))
+                        .pollCliLogin.status,
+                sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+                now: () => Date.now(),
+                machineReadable: process.argv.includes("--json") || process.stderr.isTTY !== true,
+            })
+            return graphqlRequest<T>(query, variables, { ...options, approvalToken: approval.approvalToken })
+        }
+        throw error
     }
     if (body.data === undefined) {
         throw new CliError(`The API returned no data (HTTP ${response.status}).`)
@@ -605,6 +631,12 @@ async function cliErrorForGraphqlError(
     const deployInProgress = error.extensions?.deployInProgress
     if (deployInProgress !== undefined) {
         return new CliError(error.message, EXIT_FORBIDDEN, "DEPLOY_IN_PROGRESS", { kind: "run_command", value: deployInProgress.next }, deployInProgress)
+    }
+    const personApproval = error.extensions?.personApproval
+    if (personApproval !== undefined) {
+        // graphqlRequest waits for the person and repeats the request; this
+        // error only surfaces where it does not (or the wait is not wanted).
+        return new CliError(error.message, EXIT_FORBIDDEN, personApproval.code, { kind: "open_url", value: personApproval.approvalUrl }, { personApproval })
     }
     const ciRed = error.extensions?.ciRed
     if (ciRed !== undefined) {

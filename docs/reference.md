@@ -241,6 +241,7 @@ stderr and may be removed in a later version.
   valid until the time printed; re-attach with `spaceboy billing wait`).
 - Long operations (`deploy`, `task --wait`, `agent message`) wait for a
   final state and log stage changes to stderr; `--no-wait` returns at once.
+- Art is for people only: a bare `spaceboy` and a project's first production publish draw a little rocket on an interactive terminal; pipes, `--json`, CI and agents get plain text, `NO_COLOR` or `SPACEBOY_NO_MOTION=1` draw it still.
 - When the API expects a newer CLI, the CLI says so once on stderr, naming
   the exact version npm has, or saying that none is published yet.
 

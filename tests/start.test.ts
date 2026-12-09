@@ -122,6 +122,8 @@ describe("spaceboy start", () => {
         expect(sent.some((query) => query.includes("createAccount("))).toBe(false)
         expect(stderrLines.join("")).toContain(`Created organization "A's workspace".`)
         expect(stderrLines.join("")).toContain(`Creating project "Notes App" in A's workspace...`)
+        // --json: no progress lines while the repository is made (stdout stays one JSON value).
+        expect(stderrLines.join("")).not.toContain("still being created")
         const create = JSON.parse(sent.find((query) => query.includes("createProject("))!)
         expect(create.variables.input.fields).toMatchObject({ name: "Notes App", templateKey: "repobot-auth" })
         const result = JSON.parse(stdoutLines.join(""))
@@ -131,6 +133,22 @@ describe("spaceboy start", () => {
         const config = JSON.parse(readFileSync(join(scratch, "config.json"), "utf8"))
         expect(config.token).toBe("rbk_new")
         expect(config.pendingLogin).toBeUndefined()
+    })
+
+    it("in text mode, waiting for the repository prints progress lines with the time so far", async () => {
+        process.env["SPACEBOY_API_KEY"] = "rbk_test"
+        mockGraphql({ currentUser: { id: "u1", email: "a@b.test", username: "a", currentAccount: account, accounts: [account] } })
+        mockGraphql({ createProject: { id: "prj_1", accountId: "acct_1", name: "Notes App", environmentCount: 0, createdTime: "x" } })
+        const notReady = [{ message: "The project's repository is not ready yet. Try again in a minute.", extensions: { code: "FAILED_PRECONDITION" } }]
+        mockGraphql(undefined, notReady)
+        mockGraphql(undefined, notReady)
+        mockStarterDownload()
+
+        expect(await run(["start", "--name", "Notes App"])).toBe(0)
+
+        const stderr = stderrLines.join("")
+        expect(stderr).toContain("The project's repository is still being created (usually 30 to 60 s); waiting for it...")
+        expect(stderr).toMatch(/still creating the repository \(\d+ s so far/)
     })
 
     it("with an explicit --org-name and no organization, creates that name as before", async () => {

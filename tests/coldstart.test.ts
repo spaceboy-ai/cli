@@ -1,3 +1,4 @@
+import { fetchAnsweringAdmission } from "./admissionCheck.js"
 import { execFileSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -210,7 +211,7 @@ describe("cold-start findings", () => {
             stderrLines.push(String(chunk))
             return true
         })
-        vi.stubGlobal("fetch", fetchMock)
+        vi.stubGlobal("fetch", fetchAnsweringAdmission(fetchMock))
         fetchMock.mockReset()
     })
 
@@ -308,7 +309,8 @@ describe("cold-start findings", () => {
             expect(exitCode).toBe(0)
             expect(JSON.parse(stdoutLines.join(""))).toEqual({ data: { __typename: "Query" } })
             const stderr = stderrLines.join("")
-            expect(stderr.match(/still becoming reachable/g)).toHaveLength(1)
+            expect(stderr.match(/retrying for up to/g)).toHaveLength(1)
+            expect(stderr).toContain("The app answered HTTP 401 with a non-GraphQL page")
             expect(stderr).toContain("HTTP 401")
             expect(fetchMock).toHaveBeenCalledTimes(4)
         })
@@ -323,7 +325,11 @@ describe("cold-start findings", () => {
             expect(exitCode).toBe(1)
             const message = JSON.parse(stdoutLines.join("")).error.message as string
             expect(message).toContain("HTTP 401")
-            expect(message).toContain("try again shortly")
+            // What was seen, not a guess: a 401 page is the access check in front
+            // of the app (a session it did not accept, or a deploy under a minute old).
+            expect(message).toContain("access check in front of the app")
+            expect(message).toContain("test session")
+            expect(message).not.toContain("A new deploy's endpoint")
         })
 
         it("explains a test session that an older starter gives no app user, with the upgrade that fixes it", async () => {
@@ -585,7 +591,8 @@ describe("cold-start findings", () => {
                 "URL:        https://notes.dev-sites.spaceboy.ai",
             ])
             const stderr = stderrLines.join("")
-            expect(stderr).toContain("Preflight: 10 informational note(s), none needing action (9 about starter files you have not changed)")
+            expect(stderr).toContain("Preflight: 10 informational note(s), none blocking, none needing action (")
+            expect(stderr).toContain("; 9 about starter files you have not changed). List them with --verbose")
             expect(stderr).not.toContain("test/fixture")
             // No CI verdict on main (no hosted checks): nothing is said about checks.
             expect(stderr).not.toMatch(/Checks on main|green/)

@@ -1,3 +1,4 @@
+import { fetchAnsweringAdmission } from "./admissionCheck.js"
 import { execFileSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -124,7 +125,7 @@ describe("deploy waits ride out API outages", () => {
             stderrLines.push(String(chunk))
             return true
         })
-        vi.stubGlobal("fetch", fetchMock)
+        vi.stubGlobal("fetch", fetchAnsweringAdmission(fetchMock))
         fetchMock.mockReset()
     })
 
@@ -379,7 +380,8 @@ describe("deploy waits ride out API outages", () => {
 
         const exitCode = await run(["--json", "deploys", "--deploy", "edp_1", "--wait", "--timeout", "0"])
 
-        expect(exitCode).toBe(1)
+        // 8, not 1: the deploy has not failed, the wait ended.
+        expect(exitCode).toBe(8)
         const values = stdoutJson() as Array<{ error: { code: string; action: unknown; details: unknown } }>
         expect(values).toHaveLength(1)
         expect(values[0]!.error.code).toBe("DEPLOY_STATUS_UNKNOWN")
@@ -396,7 +398,7 @@ describe("deploy waits ride out API outages", () => {
 
         const exitCode = await run(["--json", "deploys", "--deploy", "edp_1", "--wait", "--timeout", "0"])
 
-        expect(exitCode).toBe(1)
+        expect(exitCode).toBe(8)
         const [value] = stdoutJson() as Array<{ error: { code: string; message: string; action: unknown } }>
         expect(value!.error.code).toBe("DEPLOY_WAIT_TIMEOUT")
         expect(value!.error.message).toContain("still running on the server")

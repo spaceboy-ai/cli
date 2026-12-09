@@ -20,7 +20,8 @@ import { describeMainChecks, MainChecks, readMainChecks } from "../mainChecks.js
 import { printDiagnostic, printJson, printLine, printSuccess } from "../output.js"
 import { requireProjectId } from "../projectLink.js"
 import { describeStarterMove } from "../starterMove.js"
-import { acceptAdoption, cancelAdoption, cancellableAdoptionStatuses, confirmAdoption, printReport, starterUpgradeCommand, startAdoption } from "./adopt.js"
+import { acceptAdoption, cancelAdoption, cancellableAdoptionStatuses, confirmAdoption, packSource, printReport, starterUpgradeCommand, startAdoption } from "./adopt.js"
+import { DEFAULT_CHECK_TIMEOUT_SECONDS, alreadyMergedAdoption, refuseWhenDeployWouldBeRefused, runProjectCheck } from "../pushPreflight.js"
 import {
     connectionsHint,
     deployEndpoints,
@@ -55,6 +56,13 @@ export function registerPushCommands(program: Command): void {
         .option("--timeout <minutes>", "How long to wait for the deploy", "30")
         .option("--allow-dirty", "Push even though the folder has uncommitted changes (they are NOT included)")
         .option("--yes", "Same as --allow-dirty")
+        .option("--no-check", "Skip running the project's `npm run check` before uploading")
+        .option("--check-timeout <seconds>", "How long `npm run check` may run before the push stops", String(DEFAULT_CHECK_TIMEOUT_SECONDS))
+        .option(
+            "--no-wait",
+            "Return as soon as the deploy is requested, with its id; follow it with `spaceboy deploys wait <deployId>`",
+        )
+        .option("--verbose", "List every informational preflight note (by default they are counted in one line)")
         .action(
             async (options: {
                 project?: string
@@ -65,6 +73,10 @@ export function registerPushCommands(program: Command): void {
                 timeout: string
                 allowDirty?: boolean
                 yes?: boolean
+                check: boolean
+                checkTimeout: string
+                wait: boolean
+                verbose?: boolean
             }) => {
                 const json = program.opts<{ json?: boolean }>().json === true
                 const source = resolve(options.source)
@@ -74,12 +86,34 @@ export function registerPushCommands(program: Command): void {
                 if (notice !== undefined) {
                     printDiagnostic(notice)
                 }
-                refuseOrWarnOnUncommittedChanges(source, options.allowDirty === true || options.yes === true, options)
+                const dirty = refuseOrWarnOnUncommittedChanges(source, options.allowDirty === true || options.yes === true, options)
 
-                await refuseOnPendingAdoption(projectId)
+                const adoptions = await refuseOnPendingAdoption(projectId)
+
+                // Everything knowable before a write is checked here, before
+                // the upload: a refused push leaves the hosted repository
+                // untouched (no commit, no pull request, no merge).
+                const admission = options.deploy ? await refuseWhenDeployWouldBeRefused({ projectId, target, source }) : { mainHeadSha: null }
+                if (options.check) {
+                    const timeoutSeconds = Number(options.checkTimeout)
+                    if (!Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0) {
+                        throw new CliError("--check-timeout must be a number of seconds above 0.", EXIT_USAGE)
+                    }
+                    runProjectCheck({ source, rerunWithoutCheck: pushCommand(options, "--no-check"), timeoutSeconds, dirty })
+                }
+
+                const packed = packSource(source)
+                // Only while main's head is still that merge: otherwise main
+                // holds something else and this tree is pushed as usual.
+                const merged = alreadyMergedAdoption(adoptions, packed.sha256, admission.mainHeadSha)
+                if (merged !== undefined) {
+                    packed.cleanup()
+                    await pushAlreadyMerged({ json, projectId, target, options, merged })
+                    return
+                }
 
                 printDiagnostic("[1/4] Upload and preflight")
-                const preflighted = await startAdoption({ project: projectId, source })
+                const preflighted = await startAdoption({ project: projectId, source, packed })
                 const report = preflighted.report
                 if (preflighted.status === "FAILED" || report === null) {
                     throw new CliError(
@@ -173,10 +207,10 @@ export function registerPushCommands(program: Command): void {
                 if (!options.deploy) {
                     const checks = await readMainChecks(projectId)
                     if (json) {
-                        printJson({ status: "MERGED", url: null, acknowledgedFromMemory: rememberedFindings?.length ?? 0, adoption: compactAdoption(accepted), deploy: null, checks })
+                        printJson({ status: "MERGED", url: null, acknowledgedFromMemory: rememberedFindings?.length ?? 0, adoption: options.verbose === true ? accepted : compactAdoption(accepted), deploy: null, checks })
                     } else {
                         printChecksLine(checks, projectId)
-                        printInfoSummary(accepted)
+                        printInfoSummary(accepted, options.verbose === true)
                         printSuccess(`Merged into main (${accepted.commitSha ?? accepted.id}). Deploy with: spaceboy deploy --project ${projectId}`)
                         printLine(`Result:     MERGED (not deployed)`)
                     }
@@ -197,62 +231,187 @@ export function registerPushCommands(program: Command): void {
                     (requested) => requested.userDidRequestEnvironmentDeploy.id,
                     (error: unknown) => serverRequestedDeployOrThrow(error, projectId, accepted),
                 )
-                const deploy = await waitForDeploy(deployId, Number(options.timeout))
-                // The extras are best-effort reads, each bounded to a few
-                // seconds, and run together so the result is not held back.
-                // A CI verdict on main, when the repository has one (hosted
-                // checks, or the organization's own GitHub), goes with it.
-                const [endpoints, notices, checks] = await Promise.all([
-                    deploy.status === "SUCCEEDED" ? deployEndpoints(deploy) : Promise.resolve(undefined),
-                    deployNotices(deploy.id),
-                    readMainChecks(projectId),
-                ])
-                const url = deploy.status === "SUCCEEDED" ? (deploy.resultUrl ?? endpoints?.appUrl ?? null) : null
-                if (json) {
-                    // The result first: `status` and `url` are what a caller
-                    // reads; the rest is detail (the preflight's INFO findings
-                    // are counted, not listed; see compactAdoption).
-                    printJson({
-                        status: deploy.status,
-                        url,
-                        acknowledgedFromMemory: rememberedFindings?.length ?? 0,
-                        adoption: compactAdoption(accepted),
-                        deploy,
-                        endpoints: endpoints ?? null,
-                        checks,
-                        ...(notices.length > 0 ? { notices } : {}),
-                        production: target === "DEVELOPMENT" ? productionFollowsMainNotice(projectId) : null,
-                    })
-                } else {
-                    printChecksLine(checks, projectId)
-                    printInfoSummary(accepted)
-                    printDeploys([deploy])
-                    printDeployOutcome(deploy)
-                    if (endpoints) {
-                        printLine("")
-                        printEndpoints(endpoints)
-                    }
-                    printDeployNotices(notices)
+                if (!options.wait) {
+                    printDeployRequested({ json, deployId, projectId, target, adoption: accepted, verbose: options.verbose === true })
+                    return
                 }
-                const production = target === "DEVELOPMENT" ? productionFollowsMainNotice(projectId) : undefined
-                if (deploy.status !== "SUCCEEDED") {
-                    const reason = deploy.status === "FAILED" ? describeDeployFailure(deploy) : `Deploy ended ${deploy.status}.`
-                    const hint = connectionsHint(reason, projectId)
-                    const next = `The code is merged; after a fix, push again or run: spaceboy deploy --project ${projectId}`
-                    throw new CliError(`${reason}${hint === undefined ? "" : `\n${hint}.`}\n${next}`, EXIT_FAILURE)
-                }
-                if (!json) {
-                    if (production) {
-                        printLine(`Production: ${production}`)
-                    }
-                    // The result is the last thing printed, and marked.
-                    printLine("")
-                    printSuccess(`Live: ${url ?? "(see spaceboy deploys)"}`)
-                    printLine(`Result:     ${deploy.status} (${target.toLowerCase()})`)
-                    printLine(`URL:        ${url ?? "(see spaceboy deploys)"}`)
-                }
+                await followDeploy({
+                    json,
+                    deployId,
+                    projectId,
+                    target,
+                    timeoutMinutes: Number(options.timeout),
+                    adoption: accepted,
+                    acknowledgedFromMemory: rememberedFindings?.length ?? 0,
+                    verbose: options.verbose === true,
+                })
             },
         )
+}
+
+/**
+ * Waits for the push's deploy and reports it: the result (status and URL)
+ * last and marked, or, for a deploy that did not succeed, an error that says
+ * the code is merged and what to run after a fix.
+ */
+async function followDeploy(args: {
+    json: boolean
+    deployId: string
+    projectId: string
+    target: "DEVELOPMENT" | "PRODUCTION"
+    timeoutMinutes: number
+    adoption: GqlRepoAdoption
+    acknowledgedFromMemory: number
+    verbose: boolean
+    alreadyMerged?: boolean
+}): Promise<void> {
+    const { json, projectId, target, adoption } = args
+    const deploy = await waitForDeploy(args.deployId, args.timeoutMinutes)
+    // The extras are best-effort reads, each bounded to a few
+    // seconds, and run together so the result is not held back.
+    // A CI verdict on main, when the repository has one (hosted
+    // checks, or the organization's own GitHub), goes with it.
+    const [endpoints, notices, checks] = await Promise.all([
+        deploy.status === "SUCCEEDED" ? deployEndpoints(deploy) : Promise.resolve(undefined),
+        deployNotices(deploy.id),
+        readMainChecks(projectId),
+    ])
+    const url = deploy.status === "SUCCEEDED" ? (deploy.resultUrl ?? endpoints?.appUrl ?? null) : null
+    if (json) {
+        // The result first: `status` and `url` are what a caller
+        // reads; the rest is detail (the preflight's INFO findings
+        // are counted, not listed, unless --verbose; see compactAdoption).
+        printJson({
+            status: deploy.status,
+            url,
+            deployId: deploy.id,
+            ...(args.alreadyMerged === true ? { alreadyMerged: true } : {}),
+            acknowledgedFromMemory: args.acknowledgedFromMemory,
+            adoption: args.verbose ? adoption : compactAdoption(adoption),
+            deploy,
+            endpoints: endpoints ?? null,
+            checks,
+            ...(notices.length > 0 ? { notices } : {}),
+            production: target === "DEVELOPMENT" ? productionFollowsMainNotice(projectId) : null,
+        })
+    } else {
+        printChecksLine(checks, projectId)
+        if (args.alreadyMerged !== true) {
+            printInfoSummary(adoption, args.verbose)
+        }
+        printDeploys([deploy])
+        printDeployOutcome(deploy)
+        if (endpoints) {
+            printLine("")
+            printEndpoints(endpoints)
+        }
+        printDeployNotices(notices)
+    }
+    const production = target === "DEVELOPMENT" ? productionFollowsMainNotice(projectId) : undefined
+    if (deploy.status !== "SUCCEEDED") {
+        const reason = deploy.status === "FAILED" ? describeDeployFailure(deploy) : `Deploy ended ${deploy.status}.`
+        const hint = connectionsHint(reason, projectId)
+        const next = `The code is merged; after a fix, commit and push again (pushing the same commit again redeploys it without a new pull request), or run: spaceboy deploy --project ${projectId}`
+        throw new CliError(`${reason}${hint === undefined ? "" : `\n${hint}.`}\n${next}`, EXIT_FAILURE)
+    }
+    if (!json) {
+        if (production) {
+            printLine(`Production: ${production}`)
+        }
+        // The result is the last thing printed, and marked.
+        printLine("")
+        printSuccess(`Live: ${url ?? "(see spaceboy deploys)"}`)
+        printLine(`Result:     ${deploy.status} (${target.toLowerCase()})`)
+        printLine(`URL:        ${url ?? "(see spaceboy deploys)"}`)
+    }
+}
+
+/**
+ * `push --no-wait`: the deploy is requested and runs on its own; say its id
+ * and the exact command that follows it (exit 0 only if it SUCCEEDED).
+ */
+function printDeployRequested(args: {
+    json: boolean
+    deployId: string
+    projectId: string
+    target: "DEVELOPMENT" | "PRODUCTION"
+    adoption: GqlRepoAdoption
+    verbose: boolean
+    alreadyMerged?: boolean
+}): void {
+    const wait = `spaceboy deploys wait ${args.deployId}`
+    if (args.json) {
+        printJson({
+            status: "DEPLOY_REQUESTED",
+            url: null,
+            deployId: args.deployId,
+            next: wait,
+            ...(args.alreadyMerged === true ? { alreadyMerged: true } : {}),
+            adoption: args.verbose ? args.adoption : compactAdoption(args.adoption),
+            production: args.target === "DEVELOPMENT" ? productionFollowsMainNotice(args.projectId) : null,
+        })
+        return
+    }
+    if (args.alreadyMerged !== true) {
+        printInfoSummary(args.adoption, args.verbose)
+    }
+    printSuccess(`Deploy ${args.deployId} requested (${args.target.toLowerCase()}); it runs without this command.`)
+    printLine(`Result:     DEPLOY_REQUESTED`)
+    printLine(`Deploy:     ${args.deployId}`)
+    printLine(`Follow it:  ${wait}   (exit 0 when it SUCCEEDED; --json for the deploy record)`)
+}
+
+/**
+ * The tree being pushed is exactly what the project's latest push merged
+ * (a push again after its deploy failed or was refused, say): no second
+ * adoption or pull request; the merged commit is deployed again, and the
+ * output says so.
+ */
+async function pushAlreadyMerged(args: {
+    json: boolean
+    projectId: string
+    target: "DEVELOPMENT" | "PRODUCTION"
+    options: { deploy: boolean; wait: boolean; timeout: string; verbose?: boolean }
+    merged: GqlRepoAdoption
+}): Promise<void> {
+    const { json, projectId, target, options, merged } = args
+    const pr = merged.prUrl ?? (merged.prNumber !== null ? `pull request #${merged.prNumber}` : "its pull request")
+    printDiagnostic(
+        `This commit is already on main: push ${merged.id} merged the same tree (${pr}, ${merged.createdTime}). ` +
+            "No new pull request was opened.",
+    )
+    if (!options.deploy) {
+        if (json) {
+            printJson({ status: "ALREADY_MERGED", url: null, alreadyMerged: true, adoption: compactAdoption(merged), deploy: null })
+        } else {
+            printLine(`Result:     ALREADY_MERGED (not deployed). Deploy with: spaceboy deploy --project ${projectId}`)
+        }
+        return
+    }
+    printDiagnostic(`[4/4] Deploy to ${target.toLowerCase()} (the merged commit, again)`)
+    const requested = await requestDeployQueued({
+        projectId,
+        target,
+        trigger: "CLI_DEPLOY",
+        queue: true,
+        queueTimeoutMinutes: Number(options.timeout),
+    })
+    const deployId = requested.userDidRequestEnvironmentDeploy.id
+    if (!options.wait) {
+        printDeployRequested({ json, deployId, projectId, target, adoption: merged, verbose: options.verbose === true, alreadyMerged: true })
+        return
+    }
+    await followDeploy({
+        json,
+        deployId,
+        projectId,
+        target,
+        timeoutMinutes: Number(options.timeout),
+        adoption: merged,
+        acknowledgedFromMemory: 0,
+        verbose: options.verbose === true,
+        alreadyMerged: true,
+    })
 }
 
 /**
@@ -401,7 +560,7 @@ export function compactAdoption(adoption: GqlRepoAdoption): Omit<GqlRepoAdoption
 }
 
 /** The notices, then one line for the other INFO findings of a push that went through (stderr). */
-export function printInfoSummary(adoption: GqlRepoAdoption): void {
+export function printInfoSummary(adoption: GqlRepoAdoption, verbose = false): void {
     const report = compactAdoption(adoption).report
     const notices = report?.notices ?? []
     const restored = notices.some((notice) => notice.rule === "kernel.starter_baseline_restored")
@@ -430,12 +589,33 @@ export function printInfoSummary(adoption: GqlRepoAdoption): void {
     if (report === null || total === 0) {
         return
     }
+    printDiagnostic(infoSummaryLine(report, adoption.id, attention, verbose))
+    if (verbose) {
+        for (const finding of (adoption.report?.findings ?? []).filter((entry) => entry.severity === "INFO")) {
+            const where = finding.path ? `${finding.path}${finding.line ? `:${finding.line}` : ""}` : "-"
+            printDiagnostic(`  ${finding.rule}  ${where}  ${finding.message}`)
+        }
+    }
+}
+
+/**
+ * One line for the informational notes: how many, that none blocks, the
+ * kinds (most frequent first) and how to list them. Warnings and refusals
+ * are printed in full elsewhere; INFO notes never stop a push.
+ */
+export function infoSummaryLine(report: CompactReport, adoptionId: string, attention: boolean, verbose: boolean): string {
+    const total = report.infoFindingCounts.reduce((sum, entry) => sum + entry.count, 0)
+    const kinds = [...report.infoFindingCounts].sort((a, b) => b.count - a.count)
+    const shown = kinds.slice(0, 3).map((entry) => `${entry.count} ${entry.rule}`)
+    const more = kinds.length > shown.length ? `, ${kinds.length - shown.length} more kind(s)` : ""
     const unchanged = report.unchangedStarterFindingCount
-    printDiagnostic(
-        `Preflight: ${total} informational note(s)` +
-            (attention ? " (the notice above needs your attention)" : ", none needing action") +
-            (unchanged > 0 ? ` (${unchanged} about starter files you have not changed)` : "") +
-            `. Full report: spaceboy projects adoption show ${adoption.id}`,
+    return (
+        `Preflight: ${total} informational note(s), none blocking` +
+        (attention ? " (the notice above needs your attention)" : ", none needing action") +
+        ` (${shown.join(", ")}${more}` +
+        (unchanged > 0 ? `; ${unchanged} about starter files you have not changed` : "") +
+        ")" +
+        (verbose ? ":" : `. List them with --verbose, or: spaceboy projects adoption show ${adoptionId}`)
     )
 }
 
@@ -481,7 +661,18 @@ export function starterMovedLine(
 
 /** The push command line to run next, repeating the flags this run was given. */
 export function pushCommand(
-    options: { project?: string; source: string; target: string; deploy: boolean; allowDirty?: boolean; yes?: boolean },
+    options: {
+        project?: string
+        source: string
+        target: string
+        deploy: boolean
+        allowDirty?: boolean
+        yes?: boolean
+        timeout?: string
+        wait?: boolean
+        verbose?: boolean
+        checkTimeout?: string
+    },
     extra: string,
 ): string {
     const parts = ["spaceboy push"]
@@ -489,7 +680,19 @@ export function pushCommand(
         parts.push(`--project ${options.project}`)
     }
     if (options.source !== ".") {
-        parts.push(`--source ${options.source}`)
+        parts.push(`--source ${shellQuote(options.source)}`)
+    }
+    if (options.timeout !== undefined && options.timeout !== "30") {
+        parts.push(`--timeout ${options.timeout}`)
+    }
+    if (options.wait === false) {
+        parts.push("--no-wait")
+    }
+    if (options.verbose === true) {
+        parts.push("--verbose")
+    }
+    if (options.checkTimeout !== undefined && options.checkTimeout !== String(DEFAULT_CHECK_TIMEOUT_SECONDS) && extra !== "--no-check") {
+        parts.push(`--check-timeout ${options.checkTimeout}`)
     }
     if (options.target !== "development") {
         parts.push(`--target ${options.target}`)
@@ -502,6 +705,11 @@ export function pushCommand(
     }
     parts.push(extra)
     return parts.join(" ")
+}
+
+/** A path as one shell word (quoted only when it needs it). */
+function shellQuote(value: string): string {
+    return /^[A-Za-z0-9_./:@%+=,-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`
 }
 
 /** Secret findings listed by location in the warning summary, at most. */
@@ -580,11 +788,11 @@ const pendingAdoptionStatuses = new Set([
  * still pending (an interrupted push, or an `adopt` never confirmed), say
  * which and give the exact command that clears it, before uploading anything.
  */
-async function refuseOnPendingAdoption(projectId: string): Promise<void> {
+async function refuseOnPendingAdoption(projectId: string): Promise<GqlRepoAdoption[]> {
     const data = await graphqlRequest<RepoAdoptionsData>(repoAdoptionsQuery, { input: { projectId } })
     const pending = data.repoAdoptions.find((entry) => pendingAdoptionStatuses.has(entry.status))
     if (!pending) {
-        return
+        return data.repoAdoptions
     }
     const what = `Adoption ${pending.id} (${pending.sourceLabel ?? "unlabelled source"}, ${pending.status}, started ${pending.createdTime}) is still pending for this project`
     // An adoption this same user started that has written nothing (the server
@@ -594,7 +802,7 @@ async function refuseOnPendingAdoption(projectId: string): Promise<void> {
         try {
             await cancelAdoption(pending.id)
             printDiagnostic(`Superseded your earlier ${pending.status} adoption ${pending.id}: it had merged nothing, and is now cancelled.`)
-            return
+            return data.repoAdoptions
         } catch (error) {
             if (!(error instanceof CliError)) {
                 throw error
@@ -665,14 +873,14 @@ function refuseOrWarnOnUncommittedChanges(
     source: string,
     allowDirty: boolean,
     options: { project?: string; source: string; target: string; deploy: boolean },
-): void {
+): boolean {
     const status = spawnSync("git", ["-C", source, "status", "--porcelain"], { encoding: "utf8" })
     if (status.status !== 0) {
         throw new CliError(`${source} is not a git checkout. Run spaceboy init first, or pass --source.`, EXIT_USAGE)
     }
     const changed = uncommittedChanges(status.stdout)
     if (changed.length === 0) {
-        return
+        return false
     }
     const shown = changed.slice(0, 10).map((line) => `    ${line}`)
     if (changed.length > shown.length) {
@@ -702,4 +910,5 @@ function refuseOrWarnOnUncommittedChanges(
             { uncommittedChanges: changed.length, files: changed.slice(0, 50), pushAnyway: pushCommand(options, "--allow-dirty") },
         )
     }
+    return true
 }

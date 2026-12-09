@@ -27,7 +27,7 @@ export function registerInitCommands(program: Command): void {
         .option("--force", "Allow a non-empty folder (files from the download overwrite same-named files)")
         .action(async (options: { project: string; dir: string; ref?: string; force?: boolean }) => {
             const json = program.opts<{ json?: boolean }>().json === true
-            const result = await initProject(options)
+            const result = await initProject({ ...options, progress: !json })
             const { dir, ref, commit: head } = result
             if (json) {
                 printJson(result)
@@ -114,7 +114,11 @@ export async function initProject(options: {
     dir: string
     ref?: string
     force?: boolean
+    /** Progress lines on stderr while waiting (off for --json: stdout stays one JSON value, stderr quiet). */
+    progress?: boolean
 }): Promise<InitResult> {
+    const progress = options.progress !== false
+    const startedAt = Date.now()
     const dir = resolve(options.dir)
     mkdirSync(dir, { recursive: true })
     const existing = readdirSync(dir).filter((name) => name !== ".DS_Store")
@@ -138,14 +142,21 @@ export async function initProject(options: {
             if (!notReady || attempt >= repositoryReadyPolling.maxAttempts) {
                 throw error
             }
-            if (attempt === 1) {
-                printDiagnostic("The project's repository is still being created; waiting for it...")
+            if (progress) {
+                const elapsed = Math.round((Date.now() - startedAt) / 1000)
+                printDiagnostic(
+                    attempt === 1
+                        ? "The project's repository is still being created (usually 30 to 60 s); waiting for it..."
+                        : `  still creating the repository (${elapsed} s so far; giving up after about ${Math.round((repositoryReadyPolling.intervalMs * repositoryReadyPolling.maxAttempts) / 1000)} s)`,
+                )
             }
             await new Promise((done) => setTimeout(done, repositoryReadyPolling.intervalMs))
         }
     }
     const download = data.createProjectSourceDownload
-    printDiagnostic(`Downloading ${options.project} at ${download.ref}...`)
+    if (progress) {
+        printDiagnostic(`Downloading ${options.project} at ${download.ref}...`)
+    }
     await downloadAndExtract(download.url, dir)
 
     const hadGit = existsSync(join(dir, ".git"))

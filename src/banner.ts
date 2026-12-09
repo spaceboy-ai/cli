@@ -1,8 +1,7 @@
 import { bold, dim, lime, limeOverOrange } from "./style.js"
 
 /**
- * The pixel rocket (the Spaceboy mark, identity direction 4; master SVG
- * web/app/scripts/brand/spaceboy-rocket.svg), two rows of cells to a line
+ * The pixel rocket (the Spaceboy mark), two rows of cells to a line
  * with half blocks. "o" is a cell whose lower half is the orange porthole
  * or flame; without colour it reads as a gap.
  */

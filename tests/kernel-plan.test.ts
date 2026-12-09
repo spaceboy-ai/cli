@@ -1,3 +1,4 @@
+import { fetchAnsweringAdmission } from "./admissionCheck.js"
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { createReadStream, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
@@ -160,7 +161,7 @@ beforeEach(() => {
         stderrLines.push(String(chunk))
         return true
     })
-    vi.stubGlobal("fetch", fetchMock)
+    vi.stubGlobal("fetch", fetchAnsweringAdmission(fetchMock))
     fetchMock.mockReset()
 })
 

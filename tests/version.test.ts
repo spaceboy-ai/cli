@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest"
 import { CLI_VERSION, compareVersions } from "../src/version.js"
 
 /** Versions already on npm (tagged cli-v<version>); the next release must be newer. */
-const PUBLISHED = ["0.3.1", "0.5.0", "0.6.0", "0.7.0", "0.8.0", "0.9.0"]
+const PUBLISHED = ["0.3.1", "0.5.0", "0.6.0", "0.7.0", "0.8.0", "0.9.0", "0.10.0"]
 
 describe("CLI version", () => {
     const root = join(import.meta.dirname, "..")
@@ -18,6 +18,6 @@ describe("CLI version", () => {
         expect(lock.version).toBe(CLI_VERSION)
         expect(lock.packages[""].version).toBe(CLI_VERSION)
         const firstHeading = readFileSync(join(root, "CHANGELOG.md"), "utf8").match(/^## (.+)$/m)?.[1]
-        expect(firstHeading).toBe(`${CLI_VERSION} (unreleased)`)
+        expect(firstHeading).toMatch(new RegExp(`^${CLI_VERSION.replace(/\./g, "\\.")} \\((unreleased|\\d{4}-\\d{2}-\\d{2})\\)$`))
     })
 })

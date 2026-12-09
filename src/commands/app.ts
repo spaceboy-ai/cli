@@ -188,7 +188,12 @@ sanctioned way in.`,
                         environment: options.environment,
                         persona: personaInput(options.persona, loadVerifyFile(options.file)),
                     }))
-                const result = await sendAppGraphql(session, query, variables)
+                const result = await sendAppGraphql(session, query, variables, {
+                    hint:
+                        kept !== undefined
+                            ? `spaceboy app signin --project ${options.project} --email ${kept.email} --send-code`
+                            : `spaceboy app request --project ${options.project}${options.persona ? ` --persona ${options.persona}` : ""} (each run mints a new test session)`,
+                })
                 // The response is the deliverable, so it always goes to
                 // stdout as JSON — the same shape whether or not --json is
                 // set (there is nothing else meaningful to render).
@@ -960,11 +965,12 @@ async function sendAppGraphql(
     session: AppCallSession,
     query: string,
     variables: Record<string, unknown> | undefined,
+    retry: { hint?: string } = {},
 ): Promise<{ data?: unknown; errors?: unknown[] }> {
     const startedAt = Date.now()
-    let announced = false
+    const observed: AppAnswer[] = []
     for (;;) {
-        let problem: string
+        let answer: AppAnswer
         try {
             const response = await fetch(session.graphqlUrl, {
                 method: "POST",
@@ -977,25 +983,63 @@ async function sendAppGraphql(
             try {
                 return (await response.json()) as { data?: unknown; errors?: unknown[] }
             } catch {
-                problem = `HTTP ${response.status}, not a GraphQL response`
+                answer = { status: response.status }
             }
         } catch (error) {
-            problem = error instanceof Error ? error.message : String(error)
+            answer = { network: error instanceof Error ? error.message : String(error) }
         }
+        observed.push(answer)
         if (Date.now() - startedAt + appRequestRetry.intervalMs >= appRequestRetry.totalMs) {
             throw new CliError(
-                `The deployed app at ${session.graphqlUrl} is not answering as an API (${problem}), after retrying for ${Math.round(appRequestRetry.totalMs / 1000)} s. `
-                    + "A new deploy's endpoint can take a minute to become reachable: try again shortly, and check `spaceboy deploys` if it persists.",
+                `The deployed app at ${session.graphqlUrl} did not answer as an API for ${Math.round(appRequestRetry.totalMs / 1000)} s: ${describeAnswers(observed)}. ` +
+                    likelyCause(observed, retry.hint),
             )
         }
-        if (!announced) {
-            announced = true
+        if (observed.length === 1) {
             printDiagnostic(
-                `The app is still becoming reachable (${problem}); retrying for up to ${Math.round(appRequestRetry.totalMs / 1000)} s...`,
+                `The app answered ${describeAnswers([answer])}; retrying for up to ${Math.round(appRequestRetry.totalMs / 1000)} s...`,
             )
         }
         await new Promise((resolveSleep) => setTimeout(resolveSleep, appRequestRetry.intervalMs))
     }
+}
+
+/** One attempt that got no GraphQL answer: an HTTP status with a non-JSON body, or a network error. */
+type AppAnswer = { status: number; network?: undefined } | { network: string; status?: undefined }
+
+/** What the attempts saw, counted ("12 x HTTP 401 with a non-GraphQL page"). */
+export function describeAnswers(observed: AppAnswer[]): string {
+    const counts = new Map<string, number>()
+    for (const answer of observed) {
+        const key = answer.status !== undefined ? `HTTP ${answer.status} with a non-GraphQL page` : `no response (${answer.network})`
+        counts.set(key, (counts.get(key) ?? 0) + 1)
+    }
+    return [...counts.entries()].map(([key, count]) => (observed.length === 1 ? key : `${count} x ${key}`)).join(", ")
+}
+
+/**
+ * The likely cause of what was seen, said as a likelihood: the CLI cannot
+ * see in front of the app, so it names what fits the answers and the
+ * command that tells them apart.
+ */
+export function likelyCause(observed: AppAnswer[], signinHint?: string): string {
+    const statuses = new Set(observed.map((answer) => answer.status))
+    const denied = [...statuses].every((status) => status === 401 || status === 403)
+    if (denied) {
+        return (
+            "A 401/403 page that is not GraphQL comes from the access check in front of the app, not from the app itself. " +
+            "It fits a test session the endpoint did not accept" +
+            (signinHint ? ` (get a fresh one: ${signinHint})` : " (sign in again)") +
+            ", or an environment deployed under a minute ago (`spaceboy deploys` shows when the latest deploy finished)."
+        )
+    }
+    if ([...statuses].every((status) => status === 404)) {
+        return "The endpoint is not there: check the latest deploy with `spaceboy deploys`."
+    }
+    if ([...statuses].every((status) => status === undefined || status >= 500)) {
+        return "The app is failing or still starting: see `spaceboy logs`, and `spaceboy deploys` for the latest deploy."
+    }
+    return "Check the latest deploy with `spaceboy deploys` and the app's logs with `spaceboy logs`."
 }
 
 /** Only dev environments are probe targets; the platform refuses production too. */

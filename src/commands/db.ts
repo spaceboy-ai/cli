@@ -8,6 +8,7 @@ import {
 } from "../deployedEnvironment.js"
 import { CliError, EXIT_USAGE } from "../errors.js"
 import { registerDbExportCommand } from "./dataExport.js"
+import { starterTableNames } from "../starterTables.js"
 import {
     EnvironmentSqlMigrationsData,
     EnvironmentSqlSchemaData,
@@ -31,18 +32,39 @@ export function registerDbCommands(program: Command): void {
         .description("Inspect, query and export a deployed environment's Postgres database (OWNER/ADMIN)")
 
     addDeployedEnvironmentOptions(
-        db.command("tables").description("Tables and columns of the public schema, with row estimates"),
-    ).action(async (options: DeployedEnvironmentOptions) => {
+        db
+            .command("tables")
+            .description(
+                "Your app's own tables and columns, with row estimates (the starter's kernel tables are hidden; --all lists every table of the public schema)",
+            )
+            .option("--all", "List every table, the starter's own included"),
+    ).action(async (options: DeployedEnvironmentOptions & { all?: boolean }) => {
         const json = program.opts<{ json?: boolean }>().json === true
         const environmentId = await resolveDeployedEnvironmentId(options)
         const data = await graphqlRequest<EnvironmentSqlSchemaData>(environmentSqlSchemaQuery, {
             input: { environmentId },
         })
+        // The starter's tables come from this checkout's recorded starter;
+        // outside a checkout nothing can be told apart, so all are listed.
+        const starter = options.all === true ? undefined : starterTableNames()
+        const tables = starter === undefined ? data.environmentSqlSchema : data.environmentSqlSchema.filter((table) => !starter.has(table.name.toLowerCase()))
+        const hidden = data.environmentSqlSchema.length - tables.length
         if (json) {
-            printJson(data.environmentSqlSchema)
+            printJson(tables)
+        } else if (tables.length === 0) {
+            printLine("(No tables of your app's own yet.)")
+        }
+        if (options.all !== true) {
+            printDiagnostic(
+                starter === undefined
+                    ? "All tables listed: this folder is not a checkout with a recorded starter, so the starter's tables cannot be told apart."
+                    : `${hidden} starter (kernel) table(s) hidden; --all lists every table.`,
+            )
+        }
+        if (json) {
             return
         }
-        for (const table of data.environmentSqlSchema) {
+        for (const table of tables) {
             const columns = table.columns
                 .map((column) => `${column.name}${column.isPrimaryKey ? "*" : ""} ${column.dataType}`)
                 .join(", ")
@@ -78,6 +100,8 @@ export function registerDbCommands(program: Command): void {
             const json = program.opts<{ json?: boolean }>().json === true
             const sql = readSqlArgument(sqlArgument)
             const environmentId = await resolveDeployedEnvironmentId(options)
+            // On production, a statement that destroys data waits for a
+            // person's approval by link (graphqlRequest, personApproval.ts).
             const data = await graphqlRequest<RunEnvironmentSqlQueryData>(runEnvironmentSqlQueryMutation, {
                 input: { environmentId, sql, confirmWrite: options.write === true },
             })

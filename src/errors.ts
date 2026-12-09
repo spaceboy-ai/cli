@@ -7,7 +7,10 @@
  * platform (new deploys and builds temporarily paused for the organisation;
  * retry later), 6 timed out waiting for a payment (nothing was charged or
  * deployed; the link stays valid until the time printed; re-attach with
- * `spaceboy billing wait --project <id>`).
+ * `spaceboy billing wait --project <id>`), 7 a person did not approve an
+ * action that destroys production data (declined, or nobody approved it
+ * before the link expired; nothing was changed; the --json error code is
+ * PERSON_APPROVAL_DENIED or PERSON_APPROVAL_EXPIRED).
  */
 export const EXIT_FAILURE = 1
 export const EXIT_USAGE = 2
@@ -15,6 +18,14 @@ export const EXIT_AUTH = 3
 export const EXIT_FORBIDDEN = 4
 export const EXIT_PAUSED = 5
 export const EXIT_PAYMENT_TIMEOUT = 6
+export const EXIT_PERSON_APPROVAL = 7
+/**
+ * A wait for a deploy ended without its outcome: still running when
+ * --timeout passed (DEPLOY_WAIT_TIMEOUT), or its status could not be read
+ * (DEPLOY_STATUS_UNKNOWN). The deploy carries on; `error.action` resumes the
+ * wait. Distinct from 1, which is a deploy that FAILED.
+ */
+export const EXIT_WAIT_ENDED = 8
 
 /**
  * A machine-actionable next step attached to an error: a URL the user must

@@ -1,3 +1,4 @@
+import { playBanner } from "./artHooks.js"
 import { Command, Help } from "commander"
 import { renderBanner } from "./banner.js"
 import { bold } from "./style.js"
@@ -148,7 +149,11 @@ export async function runCli(argv: string[]): Promise<number> {
     // Bare `repobot` greets humans with the banner + quickstart instead of a
     // usage error. Agents always pass a command, so this path stays theirs.
     if (argv.length <= 2) {
-        process.stdout.write(`${renderBanner(CLI_VERSION)}\n`)
+        // A person at a wide interactive terminal gets the banner art; every
+        // other caller gets the plain banner, byte for byte as before.
+        if (!(await playBanner(CLI_VERSION))) {
+            process.stdout.write(`${renderBanner(CLI_VERSION)}\n`)
+        }
         return 0
     }
     // The global flag, read from argv directly: a usage error can abort

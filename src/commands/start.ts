@@ -107,7 +107,7 @@ export function registerStartCommands(program: Command): void {
                     })
                 ).createProject
 
-                const result = await initProject({ project: project.id, dir })
+                const result = await initProject({ project: project.id, dir, progress: !json })
                 finish(json, project.id, result.dir)
             },
         )

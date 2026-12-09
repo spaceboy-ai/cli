@@ -150,15 +150,25 @@ export function registerBuildCommands(program: Command): void {
     program
         .command("builds")
         .description("List recent mobile builds for a project")
-        .argument("<platform>", "ios or android")
+        .argument("<platform>", "ios or android (`builds list ios` means the same as `builds ios`)")
+        .argument("[platformAfterList]")
         .option("--project <projectId>", projectOptionDescription)
         .option("--limit <count>", "Max builds to return", "10")
         .action(
             async (
-                platformArgument: string,
+                first: string,
+                second: string | undefined,
                 options: { project?: string; limit: string },
             ) => {
                 const json = program.opts<{ json?: boolean }>().json === true
+                const listWord = first === "list" || first === "ls"
+                if (!listWord && second !== undefined) {
+                    throw new CliError(`\`builds\` takes one platform (ios or android); got "${first} ${second}".`, EXIT_USAGE)
+                }
+                const platformArgument = listWord ? second : first
+                if (platformArgument === undefined) {
+                    throw new CliError("`builds list` needs a platform: spaceboy builds list ios (or android).", EXIT_USAGE)
+                }
                 const platform = parsePlatform(platformArgument)
                 const builds = await listBuilds(platform, requireProjectId(options.project), Number(options.limit))
                 if (json) {

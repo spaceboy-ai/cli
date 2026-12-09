@@ -1,9 +1,10 @@
+import { markPublished, playLaunch, takeFirstPublish, tookText } from "../artHooks.js"
 import { Command } from "commander"
 import { UsageBillingRefusal, apiRequestTimeouts, graphqlRequest, isUnknownInputFieldError, usageBillingRefusalOf } from "../client.js"
 import { parseConfirmCharge, paymentRequiredFields, readPaymentStatus, receiptEvent, receiptLine, waitForProjectCovered } from "./billing.js"
 import type { ProjectPaymentStatus } from "../operations.js"
 import { dashboardUrl } from "../config.js"
-import { CliError, EXIT_FAILURE, EXIT_USAGE, TransientApiError } from "../errors.js"
+import { CliError, EXIT_FAILURE, EXIT_USAGE, EXIT_WAIT_ENDED, TransientApiError } from "../errors.js"
 import type { DeployInProgressRefusal } from "../client.js"
 import {
     CancelDeployData,
@@ -250,7 +251,20 @@ export function registerDeployCommands(program: Command): void {
                 if (!json && receipt) {
                     printLine(receiptLine(receipt))
                 }
-                if (!json && (receipt || streaming) && endpoints?.appUrl) {
+                // A project's first successful production publish plays the
+                // launch for a person at a terminal (art.ts, motion.ts); its
+                // final frame carries the live URL, so `Live:` is not repeated.
+                // Any other output (a pipe, --json, CI, an agent) is unchanged.
+                const firstPublish = target === "PRODUCTION" && deploy.status === "SUCCEEDED" && takeFirstPublish(options.project)
+                const launched =
+                    firstPublish && !json && endpoints?.appUrl
+                        ? await playLaunch({
+                              commit: deploy.commitSha?.slice(0, 7),
+                              took: tookText(deploy.createdTime, deploy.finishedAt),
+                              url: endpoints.appUrl,
+                          })
+                        : false
+                if (!json && !launched && (receipt || streaming) && endpoints?.appUrl) {
                     printLine(`Live: ${endpoints.appUrl}`)
                 }
                 if (deploy.status === "FAILED") {
@@ -360,8 +374,15 @@ export function registerDeployCommands(program: Command): void {
             "With --deploy: wait until the deploy finishes (riding out API errors), then exit 0 only if it SUCCEEDED; resumes a wait whose `push` or `deploy` process stopped",
         )
         .option("--timeout <minutes>", "With --wait: how long to wait", String(defaultTimeoutMinutes))
-        .action(async (options: { project?: string; limit: string; deploy?: string; log?: boolean; raw?: boolean; wait?: boolean; timeout: string }) => {
+        .argument("[action]", "list (the default), show <deployId>, or wait <deployId> (same as --deploy <deployId> --wait)")
+        .argument("[deployId]", "With show or wait: the deploy")
+        .addHelpText(
+            "after",
+            "\nExamples:\n  spaceboy deploys                     # recent deploys (also: spaceboy deploys list)\n  spaceboy deploys wait edp_...        # wait for one; exit 0 only if it SUCCEEDED\n  spaceboy deploys show edp_... --log  # one deploy in full, with its log",
+        )
+        .action(async (action: string | undefined, deployId: string | undefined, options: { project?: string; limit: string; deploy?: string; log?: boolean; raw?: boolean; wait?: boolean; timeout: string }) => {
             const json = program.opts<{ json?: boolean }>().json === true
+            applyDeploysAction(action, deployId, options)
             if (options.wait && !options.deploy) {
                 throw new CliError("--wait needs --deploy <deployId> (the id `push` or `deploy` printed, or see `spaceboy deploys`).", EXIT_USAGE)
             }
@@ -425,7 +446,9 @@ export function registerDeployCommands(program: Command): void {
         )
         .option("--project <projectId>", projectOptionDescription)
         .option("--limit <count>", "Max reviews to return", "10")
-        .action(async (options: { project?: string; limit: string }) => {
+        .argument("[list]", "Optional: `reviews list` is the same as `reviews`")
+        .action(async (list: string | undefined, options: { project?: string; limit: string }) => {
+            assertListAlias("reviews", list)
             const json = program.opts<{ json?: boolean }>().json === true
             const data = await graphqlRequest<RepoPromotionsData>(repoPromotionsQuery, {
                 input: { projectId: requireProjectId(options.project), limit: Number(options.limit) },
@@ -523,6 +546,7 @@ async function tryPromoteToProduction(options: {
         )
     }
     if (promotion.status === "SUCCEEDED") {
+        markPublished(options.projectId)
         printSuccess("Pull request merged and production deployed.")
     }
     return true
@@ -744,7 +768,7 @@ export async function waitForDeploy(deployId: string, timeoutMinutes: number): P
                     `Could not read deploy ${deployId} for the last ${timeoutMinutes} minutes (${last.message}). ` +
                         `Its last known status was ${lastPhase ?? "unknown"}; it may still finish on its own. ` +
                         `Resume waiting with: ${resumeWaitCommand(deployId)}`,
-                    EXIT_FAILURE,
+                    EXIT_WAIT_ENDED,
                     "DEPLOY_STATUS_UNKNOWN",
                     { kind: "run_command", value: resumeWaitCommand(deployId) },
                     { deployId, lastKnownStatus: lastPhase },
@@ -771,7 +795,7 @@ export async function waitForDeploy(deployId: string, timeoutMinutes: number): P
             throw new CliError(
                 `Deploy ${deployId} did not finish within ${timeoutMinutes} minutes (status ${phase}); it is still running on the server. ` +
                     `Resume waiting with: ${resumeWaitCommand(deployId)}`,
-                EXIT_FAILURE,
+                EXIT_WAIT_ENDED,
                 "DEPLOY_WAIT_TIMEOUT",
                 { kind: "run_command", value: resumeWaitCommand(deployId) },
                 { deployId, status: deploy.status, stage: deploy.stage },
@@ -805,6 +829,46 @@ export function printDeployNotices(notices: GqlDeployNotice[]): void {
         printDiagnostic(`  Fix:  ${notice.nextCommand}`)
         printDiagnostic(`  Docs: ${notice.url}`)
     }
+}
+
+/** A list-style command given a word: only `list` (or `ls`) is accepted, meaning the command itself. */
+export function assertListAlias(command: string, word: string | undefined): void {
+    if (word !== undefined && word !== "list" && word !== "ls") {
+        throw new CliError(`Unknown \`${command}\` argument "${word}": \`${command}\` lists; \`${command} list\` means the same.`, EXIT_USAGE)
+    }
+}
+
+/**
+ * `deploys list`, `deploys show <id>` and `deploys wait <id>`: the words
+ * agents reach for, mapped onto the flags (`deploys`, `--deploy <id>`,
+ * `--deploy <id> --wait`).
+ */
+export function applyDeploysAction(
+    action: string | undefined,
+    deployId: string | undefined,
+    options: { deploy?: string; wait?: boolean },
+): void {
+    if (action === undefined || action === "list" || action === "ls") {
+        if (deployId !== undefined) {
+            throw new CliError(`\`deploys ${action ?? ""}\` takes no deploy id; to see one deploy: spaceboy deploys show ${deployId}`, EXIT_USAGE)
+        }
+        return
+    }
+    if (action === "show" || action === "wait") {
+        if (deployId === undefined) {
+            throw new CliError(`\`deploys ${action}\` needs a deploy id (from \`push\`, \`deploy\` or \`spaceboy deploys\`): spaceboy deploys ${action} <deployId>`, EXIT_USAGE)
+        }
+        options.deploy = deployId
+        if (action === "wait") {
+            options.wait = true
+        }
+        return
+    }
+    if (/^edp_/.test(action) && deployId === undefined) {
+        options.deploy = action
+        return
+    }
+    throw new CliError(`Unknown \`deploys\` action "${action}": use list, show <deployId> or wait <deployId>.`, EXIT_USAGE)
 }
 
 export function printDeploys(deploys: GqlDeploy[]): void {

@@ -603,6 +603,58 @@ describe("secrets and logs commands", () => {
         expect(requestBody(1).variables.input).toMatchObject({ confirmWrite: true })
     })
 
+    describe("a person's approval by link (destructive SQL on production)", () => {
+        const refusal = {
+            code: "PERSON_APPROVAL_REQUIRED",
+            approvalUrl: "https://spaceboy.test/cli/login?code=BCDF-GHJK",
+            approvalToken: "rbd_secret_token",
+            userCode: "BCDF-GHJK",
+            expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+            pollIntervalSeconds: 1,
+            action: "DESTRUCTIVE_SQL",
+            title: "Run SQL that destroys data in the production database of shop-prod",
+            details: ["It drops a table or other object: drop table todo"],
+        }
+        const refused = (): void =>
+            mockGraphql(null, [{ message: "A person must approve this.", extensions: { code: "FAILED_PRECONDITION", personApproval: refusal } }])
+        const polled = (status: string): void =>
+            mockGraphql({ pollCliLogin: { status, token: null, email: null, accountId: null, accountName: null } })
+        const header = (callIndex: number, name: string): string | undefined =>
+            (fetchMock.mock.calls[callIndex]![1].headers as Record<string, string>)[name]
+
+        it("prints the one link, waits for the person, then repeats the same request with the approval", async () => {
+            refused()
+            polled("PENDING")
+            polled("APPROVED")
+            mockGraphql({ runEnvironmentSqlQuery: { columns: [], rows: [], rowCount: 0, command: "DROP", truncated: false } })
+
+            const exitCode = await run(["db", "query", "drop table todo", "--environment", "env_prod", "--write"])
+
+            expect(exitCode).toBe(0)
+            expect(header(0, "x-spaceboy-person-approval")).toBe("link")
+            expect(header(0, "x-spaceboy-approval-token")).toBeUndefined()
+            expect(requestBody(1).variables.input).toEqual({ deviceCode: "rbd_secret_token" })
+            expect(header(3, "x-spaceboy-approval-token")).toBe("rbd_secret_token")
+            expect(requestBody(3).variables.input).toEqual(requestBody(0).variables.input)
+            const stderr = stderrLines.join("")
+            expect(stderr.split("https://spaceboy.test/cli/login?code=BCDF-GHJK").length - 1).toBe(2) // the human line and the state line
+            expect(stderr).toContain('"state":"WAITING_FOR_PERSON"')
+            expect(stderr).toContain('"state":"APPROVED"')
+            expect(stderr).not.toContain("rbd_secret_token")
+        }, 10_000)
+
+        it("exits 7 with PERSON_APPROVAL_DENIED when the person declines, without repeating the request", async () => {
+            refused()
+            polled("DENIED")
+
+            const exitCode = await run(["--json", "db", "query", "drop table todo", "--environment", "env_prod", "--write"])
+
+            expect(exitCode).toBe(7)
+            expect(JSON.parse(stdoutLines.join("")).error.code).toBe("PERSON_APPROVAL_DENIED")
+            expect(fetchMock.mock.calls.length).toBe(2)
+        }, 10_000)
+    })
+
     it("db migrations needs a deployed environment", async () => {
         mockGraphql({ environmentDeploys: [] })
 

@@ -1,6 +1,92 @@
 # Changelog
 
-## 0.10.0 (unreleased)
+## 0.11.0 (2026-12-09)
+
+Added
+
+- Terminal artwork for people at a terminal. A bare `spaceboy` shows the
+  rocket mark at double size on a starfield above the same quickstart. The
+  first successful production publish of a project (per machine, remembered
+  in a small marker under `~/.spaceboy/published/`) plays a short launch
+  (about 1.7 s, any key skips it) that ends on the same facts the command
+  prints, with the live URL. Piped output, `--json`, CI, coding agents
+  (`CLAUDECODE`, `CURSOR_AGENT`, `CODEX_SANDBOX`, `GEMINI_CLI`, `AI_AGENT`
+  and others), `TERM=dumb` and terminals narrower than the art get exactly
+  the output they got before. `NO_COLOR` prints the final frame in plain
+  characters and `SPACEBOY_NO_MOTION=1` prints it without the motion.
+  `SPACEBOY_DEMO_ART=launch spaceboy` plays the launch for a look.
+- Actions that destroy production data wait for a person when the CLI runs
+  them with its key (or an agent does): `undeploy` and `projects delete` of
+  production, `secrets delete`/`unset` reaching production, `secrets set`
+  replacing a value production uses, `domains remove` of a production domain,
+  removing a production email sender domain, `mail domains remove`, revoking
+  another API key, and `orgs members remove`. The command prints one approval
+  link (with `--json` or off a terminal also a `{"event":"person_approval",
+  "state":"WAITING_FOR_PERSON",...}` line on stderr), waits up to 10 minutes,
+  and carries on by itself once an owner or admin approves. Declined or
+  expired: exit 7 (`PERSON_APPROVAL_DENIED` / `PERSON_APPROVAL_EXPIRED`),
+  nothing changed. Older CLIs are refused and told to install the latest.
+- `db query` on production, run with the CLI's key: without `--write` the
+  statement runs read-only (Postgres refuses any write in it, one statement
+  per query). With `--write`, one INSERT, or one UPDATE/DELETE with a WHERE,
+  naming only built-in functions, runs without a person in a transaction
+  that Postgres counts before commit across every table: cascades, triggers
+  and anything a function or trigger it reaches does are included. It is
+  rolled back and a person is asked, with the counts per table, when it would
+  change many rows or empty, drop or alter a table through a trigger; the
+  CLI's key also has a rolling write allowance, after which a person approves
+  SQL there.
+  Counted writes wait at most 2 seconds for a lock. Anything else (DROP,
+  TRUNCATE, ALTER, MERGE, COPY, GRANT, DO, CALL, CTE writes, several
+  statements) needs a person; the approval page lists each statement with
+  its kind, destructive ones marked. Statements over 20,000 characters are refused rather than shown
+  cut. Development databases are unchanged.
+- `push` checks what it can know before it writes anything, so a refused
+  push leaves the hosted repository untouched (no commit, no pull request,
+  no merge). It asks the server whether the deploy after the merge would be
+  admitted (the free development environment, deploy minutes, deploy rate
+  limits, a paused organization; read only, nothing claimed or charged), and
+  runs the project's `npm run check` when `package.json` has one, refusing
+  with the first errors (`error.code` `CHECK_FAILED`, `error.details.errors`;
+  `--no-check` skips it). The check runs without the CLI's `SPACEBOY_*` /
+  `REPOBOT_*` variables, its output is redacted of the CLI's key, it may run
+  `--check-timeout` seconds (default 120; then `CHECK_TIMEOUT`), it is
+  skipped (and said so) when the folder has uncommitted changes, and when
+  npm cannot run the push goes on with a warning.
+- `FREE_DEVELOPMENT_LIMIT` names the project holding the organization's free
+  development environment (by name only to callers who can see it) and gives
+  the options safest first: publish this project (`error.action`: `spaceboy
+  billing publish --project <id>`, which states the price, also in
+  `amountUsd`, and deploys nothing), then push again; or undeploy the other
+  project's development environment, said plainly to delete its data.
+  `--force` is no longer the suggested next command.
+- `push --no-wait`: returns once the deploy is requested, with
+  `{"status":"DEPLOY_REQUESTED","deployId":...}`; `spaceboy deploys wait
+  <deployId>` follows it (exit 0 only on SUCCEEDED). `deploys list`,
+  `deploys show <id>`, `reviews list` and `builds list <platform>` work like
+  the bare commands.
+- Pushing a commit that the latest push already merged (after its deploy
+  failed, say) opens no second pull request while that merge is still the
+  head of main: `push` says the commit is on main and deploys it again
+  (`--json`: `alreadyMerged: true`). If main has moved since, it pushes as
+  usual.
+- Exit code 8: a wait for a deploy ended without its outcome
+  (`DEPLOY_WAIT_TIMEOUT`, `DEPLOY_STATUS_UNKNOWN`; the deploy carries on).
+  These exited 1 before, like a failed deploy. `push --json` always carries
+  `deployId`, waited or not.
+- `push` counts informational preflight notes in one line (how many, none
+  blocking, the most frequent kinds); `--verbose` lists them, and with
+  `--json` puts the full report in `adoption`.
+- `db tables` lists your app's own tables by default (the starter's tables,
+  read from the checkout's recorded starter migrations, are hidden and
+  counted); `--all` lists every table.
+- `start` and `init` print a progress line while the new project's repository
+  is being made (none with `--json`).
+- `app request`: when the app does not answer as an API, the message says
+  what each attempt got (for example `HTTP 401 with a non-GraphQL page`) and
+  what fits it, instead of assuming a new deploy.
+
+## 0.10.0 (2026-12-09)
 
 Added
 

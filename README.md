@@ -1,5 +1,7 @@
 # Spaceboy CLI
 
+![The Spaceboy rocket mark over a field of stars](docs/banner-a.png)
+
 **The command line your coding agent uses to ship.**
 
 Claude Code, Codex and Cursor can write a whole app on your machine.
@@ -12,6 +14,10 @@ spaceboy start --name my-app            # a project and a full-stack starter
 spaceboy push                           # live on a development URL
 spaceboy deploy --target production     # publish it
 ```
+
+**What it looks like.** ![A pixel rocket launching in the terminal after a first production publish](docs/launch-b.gif)
+
+The artwork shows only to a person at an interactive terminal, never to an agent or in `--json`.
 
 It is built for an agent to drive. Every command runs without prompts, takes
 `--json`, and exits with a meaningful code. When a command is refused, the
@@ -78,7 +84,8 @@ organization pays for.
   when the CLI knows the remedy.
 - Exit codes: `0` success, `1` failure, `2` usage, `3` authentication, `4`
   payment, permission or plan refusal, `5` paused by the platform, `6` timed
-  out waiting for a payment.
+  out waiting for a payment, `7` a person did not approve an action that
+  destroys production data, `8` a deploy wait ended without its outcome.
 - No command asks a question. When a person must act (approve a login, pay),
   the CLI prints one link for them and either waits or exits with the exact
   command to run next.
