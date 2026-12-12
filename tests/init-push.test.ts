@@ -622,6 +622,7 @@ describe("init, push, projects delete", () => {
         expect(output.endpoints).toEqual({
             appUrl: "https://notes.dev-sites.spaceboy.ai",
             graphqlUrl: "https://us-central1-proj.cloudfunctions.net/notesdev__graphql__request__api",
+            authUrl: "https://us-central1-proj.cloudfunctions.net/notesdev__auth__request__api",
             functionsBaseUrl: "https://us-central1-proj.cloudfunctions.net/notesdev__",
         })
     })

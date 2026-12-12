@@ -23,6 +23,7 @@ import { registerLogsCommands } from "./commands/logs.js"
 import { registerMailCommands } from "./commands/mail.js"
 import { registerOrgsCommands } from "./commands/orgs.js"
 import { registerPlanCommands } from "./commands/plan.js"
+import { registerPlatformsCommands } from "./commands/platforms.js"
 import { registerPreviewCommands } from "./commands/preview.js"
 import { registerProjectsCommands } from "./commands/projects.js"
 import { registerPushCommands } from "./commands/push.js"
@@ -69,6 +70,7 @@ export function buildProgram(): Command {
     registerRepoCommands(program)
     registerCicdCommands(program)
     registerBuildCommands(program)
+    registerPlatformsCommands(program)
     registerStoreCommands(program)
     registerDomainsCommands(program)
     registerMailCommands(program)

@@ -1,6 +1,6 @@
 // Must match package.json; the duplicated-constant drift is what shipped a
 // CLI whose --version could not tell installs apart. Guarded by a test.
-export const CLI_VERSION = "0.11.0"
+export const CLI_VERSION = "0.11.1"
 
 /** Standard dotted-numeric comparison: negative when a < b. */
 export function compareVersions(a: string, b: string): number {

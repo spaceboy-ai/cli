@@ -148,6 +148,20 @@ export const requestKernelRefreshMutation = `
     }
   }
 `
+export const ensureKernelCurrentMutation = `
+  mutation CliEnsureKernelCurrent($input: EnsureKernelCurrentInput!) {
+    ensureKernelCurrent(input: $input) { state toKernelRef conflictPaths mergedFileCount }
+  }
+`
+export interface EnsureKernelCurrentData {
+    ensureKernelCurrent: {
+        state: "CURRENT" | "AUTO_MERGED" | "NEEDS_AGENT" | "IN_PROGRESS"
+        toKernelRef: string | null
+        conflictPaths: string[]
+        mergedFileCount: number
+    }
+}
+
 export interface RequestKernelRefreshData {
     requestKernelRefresh: {
         task: { id: string; label: string; status: string }
@@ -454,6 +468,8 @@ export interface GqlIosBuild {
     githubRunUrl: string | null
     testflightUrl: string | null
     failureReason: string | null
+    /** FAILED builds: CUSTOMER (the project's build) or PLATFORM (a step of Spaceboy's). */
+    failureClass?: "CUSTOMER" | "PLATFORM" | null
     createdTime: string
     finishedAt: string | null
 }
@@ -470,18 +486,20 @@ export interface GqlAndroidBuild {
     githubRunUrl: string | null
     apkDownloadUrl: string | null
     failureReason: string | null
+    /** FAILED builds: CUSTOMER (the project's build) or PLATFORM (a step of Spaceboy's). */
+    failureClass?: "CUSTOMER" | "PLATFORM" | null
     createdTime: string
     finishedAt: string | null
 }
 
 const iosBuildFields = `
   id projectId environmentId environmentName kind status stage stageHistory { stage at }
-  githubRunUrl testflightUrl failureReason createdTime finishedAt
+  githubRunUrl testflightUrl failureReason failureClass createdTime finishedAt
 `
 
 const androidBuildFields = `
   id projectId environmentId environmentName kind status stage stageHistory { stage at }
-  githubRunUrl apkDownloadUrl failureReason createdTime finishedAt
+  githubRunUrl apkDownloadUrl failureReason failureClass createdTime finishedAt
 `
 
 export const requestIosBuildMutation = `
@@ -564,9 +582,10 @@ export interface GqlMobileBuildLog {
     truncated: boolean
     failedSteps: string[]
     note: string | null
+    failureClass?: "CUSTOMER" | "PLATFORM" | null
 }
 
-const mobileBuildLogFields = "buildId available text truncated failedSteps note"
+const mobileBuildLogFields = "buildId available text truncated failedSteps note failureClass"
 
 export const iosBuildLogQuery = `
   query CliIosBuildLog($input: IosBuildByIdInput!) {
@@ -1428,6 +1447,20 @@ export interface UsageSummaryData {
 }
 
 /**
+ * What app builds can actually be paid from: paid-in credit only (granted
+ * credit cannot fund a build). A separate query so a server that predates
+ * the field costs nothing but this line.
+ */
+export const usageBuildCreditsQuery = `
+  query CliUsageBuildCredits($input: UsageSummaryInput!) {
+    usageSummary(input: $input) { buildCreditsUsd }
+  }
+`
+export interface UsageBuildCreditsData {
+    usageSummary: { buildCreditsUsd: number }
+}
+
+/**
  * The `topup --wait` watch: credited state is detected by a NEW TOPUP ledger
  * entry (id not seen before checkout), never by balance deltas — a running
  * build debits concurrently, and server/client clock skew makes timestamps
@@ -2103,6 +2136,7 @@ const usageBillingFields = `
   }
   autoCapacityMax paymentFailedTime paymentGraceEndsTime
   freeDevelopmentEnvironments freeDevelopmentEnvironmentsInUse { projectId projectName asleepSince }
+  freeDevelopmentAvailable freeDevelopmentOrganizationsPerPerson freeDevelopmentInOtherOrganizations { accountId organizationName projectId projectName }
   actions { billingPageUrl publishCommand addCapacityCommand }
   deployMinutes { used included resetsTime exhausted sentence }
   agentChargeCeilingUsd agentChargeCeilingIsDefault agentChargesLast30DaysUsd
@@ -2266,6 +2300,10 @@ export interface GqlUsageBilling {
     paymentGraceEndsTime: string | null
     freeDevelopmentEnvironments: number
     freeDevelopmentEnvironmentsInUse: Array<{ projectId: string; projectName: string; asleepSince: string | null }>
+    /** The same computation a development deploy makes: the organization's allowance and the per-person cap (absent on older servers). */
+    freeDevelopmentAvailable?: boolean
+    freeDevelopmentOrganizationsPerPerson?: number
+    freeDevelopmentInOtherOrganizations?: Array<{ accountId: string; organizationName: string; projectId: string; projectName: string }>
     actions: {
         billingPageUrl: string
         publishCommand: string
@@ -3144,4 +3182,13 @@ export const createRepositoryCloneAccessMutation = `
 `
 export interface CreateRepositoryCloneAccessData {
     createRepositoryCloneAccess: { cloneUrl: string; token: string; expiresAt: string; defaultBranch: string; fullName: string }
+}
+
+export const setProjectPlatformMutation = `
+  mutation CliSetProjectPlatform($input: SetProjectPlatformInput!) {
+    setProjectPlatform(input: $input) { projectId platforms hasIosApp hasAndroidApp }
+  }
+`
+export interface SetProjectPlatformData {
+    setProjectPlatform: { projectId: string; platforms: string[]; hasIosApp: boolean; hasAndroidApp: boolean }
 }

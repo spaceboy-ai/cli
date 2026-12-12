@@ -1,5 +1,71 @@
 # Changelog
 
+## 0.11.1 (2026-12-11)
+
+Fixed
+
+- `environments`/`envs` lists every environment's GraphQL and Auth lines (`-` when no backend is deployed yet) and says on stderr when an address could not be read, instead of silently leaving it null.
+
+Added
+
+- `app token create|list|revoke` manages personal access tokens (`sbat_...`)
+  on the deployed development app, for scripts, bots and desktop tools
+  (`--name`, `--days`, `--read-only`, `--persona`, `--operator`; `--json`).
+  It calls the app's own `createAccessToken`, `accessTokens` and
+  `revokeAccessToken` as the kept `app signin` user or a test persona, and
+  prints the secret once. Development only.
+- `platforms enable|disable ios|android [--project <id>]` turns a phone
+  platform on or off for a project (the same switch as Project Settings >
+  Platforms; it edits `platforms` in `repobot.deploy.json` and commits it, so
+  there is no hand-editing). It prints the credentials to connect and the
+  first priced build to run; `--json` gives `projectId`, `platform`, `enabled`,
+  `platforms` and `next`. Nothing is built or charged.
+- Where a native app talks to: `environments list --json` gives each
+  environment's `siteUrl`, `graphqlUrl` and `authUrl` (the table is followed by
+  the GraphQL and Auth addresses), and the end of `push` and `deploy` prints an
+  `Auth:` line next to `GraphQL:` (`endpoints.authUrl` with `--json`). The CLI
+  reference and the project's AGENTS.md now say how a native client signs in
+  (emailed code, refresh, Bearer header) with a Swift example.
+- `start` and `projects create` warn right after the project exists when its
+  first development deploy would be refused (the free development limit above
+  all), with the message and next command `push` would give; `--json` adds a
+  `developmentDeploy` object (`admitted: false`, `code`, `message`,
+  `nextCommand`). The project is still created.
+- `--org <name|id>` on `start`, `projects create` and `projects list`: an alias
+  for `SPACEBOY_ACCOUNT` for that one command.
+
+Changed
+
+- `projects create` now defaults to the full-stack starter, like `start` (it
+  used to create the blank client-only starter, so an agent that followed the
+  guide got a project with no backend). `--template blank` asks for the blank
+  one.
+- The full-stack starter now declares `STORAGE`, so uploads work on its first
+  deploy (it used to need `STORAGE` added to `repobot.deploy.json` by hand).
+
+Fixed
+
+- `billing show` reported "Free development environment: available" while
+  `push` refused with `FREE_DEVELOPMENT_LIMIT`, because it counted only the
+  organization's slot. It now reports the check `push` makes (the
+  organization's slot and the per-person cap across organizations), names who
+  holds each slot, and lists your free environments in other organizations
+  (`freeDevelopmentAvailable`, `freeDevelopmentInOtherOrganizations` with
+  `--json`).
+- Every `--json` output of `db tables` is now covered by a test that parses
+  stdout whole: the starter-tables note goes to stderr.
+- `billing show` no longer says granted credit is available for iOS and
+  Android app builds: it shows the paid-in amount builds can use (`usage.
+  buildCreditsUsd` with `--json`) and lists granted credit separately, with
+  what it can be used for. Against an older server it says only that paid-in
+  credit pays for builds.
+- A build refused for credits (`BUILD_CREDITS_REQUIRED`, also
+  `BUILD_CONCURRENCY` and `BUILD_CAPACITY`) now keeps its code and exit 4 in
+  both human and `--json` output, with `details.usageBilling` (`neededUsd`,
+  `availableUsd`, `nextCommand`, for example `spaceboy topup 10`). It used to
+  come out as a generic `RESOURCE_EXHAUSTED` with exit 1 and a balance that
+  counted credit builds cannot use.
+
 ## 0.11.0 (2026-12-09)
 
 Added

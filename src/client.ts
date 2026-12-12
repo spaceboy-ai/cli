@@ -175,6 +175,9 @@ export interface UsageBillingRefusal {
         | "BUILD_CAPACITY"
     projectId: string
     amountUsd?: number
+    /** BUILD_CREDITS_REQUIRED: what a build must have set aside, and what paid-in credit is usable for builds now. */
+    neededUsd?: number
+    availableUsd?: number
     currency?: "usd"
     /** "minute" for app builds, charged per runner minute (amountUsd is the per-minute price). */
     interval?: "month" | "minute"
@@ -209,6 +212,12 @@ export function usageBillingRefusalOf(error: unknown): UsageBillingRefusal | und
     return details?.usageBilling
 }
 
+/** The smallest accepted top-up (whole USD) that covers a build's set-aside; $10 is the minimum accepted. */
+function buildTopUpUsd(refusal: UsageBillingRefusal): number {
+    const shortfall = Math.ceil((refusal.neededUsd ?? 0) - (refusal.availableUsd ?? 0))
+    return Math.max(10, shortfall)
+}
+
 /**
  * Exit 4 (plan/payment) with the refusal's code as the --json error code, so
  * an agent branches on `error.code` and reads `error.details.usageBilling`
@@ -236,6 +245,14 @@ function usageBillingError(message: string, refusal: UsageBillingRefusal): CliEr
             action = refusal.billingPageUrl ? { kind: "open_url", value: refusal.billingPageUrl } : undefined
             text = `${message}${refusal.billingPageUrl ? `\n\n  ${refusal.billingPageUrl}` : ""}`
             break
+        case "BUILD_CREDITS_REQUIRED": {
+            // Servers before the amount was named send a bare `spaceboy topup`.
+            const command = refusal.nextCommand === undefined || refusal.nextCommand === "spaceboy topup" ? `spaceboy topup ${String(buildTopUpUsd(refusal))}` : refusal.nextCommand
+            action = { kind: "run_command", value: command }
+            text = message.includes(`\`${command}\``) ? message : `${message}\n\nRun \`${command}\`, then start the build again.`
+            refusal = { ...refusal, nextCommand: command }
+            break
+        }
         default:
             action = refusal.nextCommand ? { kind: "run_command", value: refusal.nextCommand } : undefined
     }
@@ -608,6 +625,13 @@ async function cliErrorForGraphqlError(
 ): Promise<CliError> {
     const exitCode = exitCodeForGraphqlError(error)
     const code = error.extensions?.code
+    // A structured usage-billing refusal (build credits, concurrency, ...)
+    // keeps its own code, exit code and details: the generic out-of-credits
+    // enrichment below would replace them with a RESOURCE_EXHAUSTED exit 1.
+    const usageBilling = error.extensions?.usageBilling
+    if (usageBilling !== undefined) {
+        return usageBillingError(error.message, usageBilling)
+    }
     if (!enrichmentInFlight && isOutOfCredits(error)) {
         enrichmentInFlight = true
         try {
@@ -617,10 +641,6 @@ async function cliErrorForGraphqlError(
         } finally {
             enrichmentInFlight = false
         }
-    }
-    const usageBilling = error.extensions?.usageBilling
-    if (usageBilling !== undefined) {
-        return usageBillingError(error.message, usageBilling)
     }
     const customerCodePaused = error.extensions?.customerCodePaused
     if (customerCodePaused !== undefined) {
@@ -696,10 +716,16 @@ async function cliErrorForGraphqlError(
     return new CliError(error.message, exitCode, code)
 }
 
+/**
+ * A credit wall: the stable message prefix, or the usage details the server
+ * attaches to one. RESOURCE_EXHAUSTED alone is not enough: rate limits (a
+ * busy GitHub write budget, sign-in throttles, build capacity) share that
+ * status and must not be shown as a top-up prompt.
+ */
 function isOutOfCredits(error: GraphqlErrorShape): boolean {
     return (
-        error.extensions?.code === "RESOURCE_EXHAUSTED" ||
-        error.message.startsWith(outOfCreditsPrefix)
+        error.message.startsWith(outOfCreditsPrefix) ||
+        (error.extensions?.code === "RESOURCE_EXHAUSTED" && error.extensions?.usage !== undefined)
     )
 }
 

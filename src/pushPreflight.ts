@@ -67,6 +67,54 @@ export async function refuseWhenDeployWouldBeRefused(request: {
     }
 }
 
+/** What a refused development deploy says, in the server's own words, for a warning before any push. */
+export interface DevelopmentDeployWarning {
+    admitted: false
+    code: string | null
+    message: string
+    nextCommand: string | null
+}
+
+/**
+ * Asks the same read-only question `spaceboy push` asks (the deploy
+ * admission check, development target) for a project that has no code yet,
+ * so `start` and `projects create` can warn about a refusal (the free
+ * development limit above all) before the work is written, not at the first
+ * push. Returns undefined when the deploy would be admitted, or when the
+ * answer is not a refusal of the deploy (an older server, a repository still
+ * being created, no answer): the push itself still applies every rule.
+ */
+export async function developmentDeployWarning(projectId: string): Promise<DevelopmentDeployWarning | undefined> {
+    try {
+        await graphqlRequest(deployAdmissionCheckQuery, { input: { projectId, target: "DEVELOPMENT" } })
+        return undefined
+    } catch (error) {
+        if (error instanceof TransientApiError || !(error instanceof CliError) || olderServer(error)) {
+            return undefined
+        }
+        const refusal = usageBillingRefusalOf(error)
+        // A structured refusal, or the platform's pause: not a repository that is still being created.
+        if (refusal === undefined && error.exitCode !== EXIT_PAUSED) {
+            return undefined
+        }
+        return {
+            admitted: false,
+            code: refusal?.code ?? error.apiCode ?? null,
+            message: error.message,
+            nextCommand: refusal?.nextCommand ?? (error.action?.kind === "run_command" ? error.action.value : null),
+        }
+    }
+}
+
+/** Prints the warning (stderr, so --json stdout stays one value). */
+export function printDevelopmentDeployWarning(warning: DevelopmentDeployWarning): void {
+    printDiagnostic("Warning: a development deploy of this project would be refused right now, so the first `spaceboy push` would stop. Sort it out before writing code.")
+    printDiagnostic(warning.message)
+    if (warning.nextCommand !== null) {
+        printDiagnostic(`Next: ${warning.nextCommand}`)
+    }
+}
+
 function olderServer(error: CliError): boolean {
     return (
         (/deployAdmissionCheck|DeployAdmissionCheck|mainHeadSha/.test(error.message) && /Cannot query field|Unknown type|is not defined/.test(error.message)) ||

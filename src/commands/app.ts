@@ -298,6 +298,175 @@ in as a real person's address.`,
         )
 
     registerPersonaCommands(program, app)
+    registerTokenCommands(program, app)
+}
+
+const createAccessTokenMutation = `mutation SpaceboyCreateAccessToken($input: CreateAccessTokenInput!) {
+    createAccessToken(input: $input) {
+        secret
+        accessToken { id name displayPrefix readOnly operator expiresTime }
+    }
+}`
+
+const accessTokensQuery = `query SpaceboyAccessTokens {
+    accessTokens { id name displayPrefix readOnly operator status createdTime expiresTime lastUsedTime }
+}`
+
+const revokeAccessTokenMutation = `mutation SpaceboyRevokeAccessToken($input: RevokeAccessTokenInput!) {
+    revokeAccessToken(input: $input) { id name status revokedTime }
+}`
+
+interface AppTokenRow {
+    id: string
+    name: string
+    displayPrefix: string
+    readOnly: boolean
+    operator: boolean
+    status?: string
+    expiresTime: string
+    lastUsedTime?: string | null
+}
+
+interface TokenCommandOptions {
+    project?: string
+    environment?: string
+    persona?: string
+    file?: string
+    email?: string
+}
+
+/**
+ * `app token create|list|revoke`: personal access tokens on the development
+ * app (the app's docs/clients.md), for scripts, bots and desktop tools in
+ * development. They call the app's own access-token mutations as the user
+ * kept by `app signin --code`, or as a test persona (whose tokens work only
+ * on development). Production tokens are made by the user in the app's
+ * Settings, never here.
+ */
+function registerTokenCommands(program: Command, app: Command): void {
+    const token = app
+        .command("token")
+        .description("Personal access tokens on the deployed development app, for scripts, bots and desktop tools (development only)")
+
+    const withTarget = (command: Command): Command =>
+        command
+            .option("--project <projectId>", "Project id (default: the folder's `spaceboy init` link)")
+            .option("--environment <environment>", "Target a specific development environment: an id, or development")
+            .option("--persona <name>", "As this test persona from spaceboy.verify.json (default: the kept `app signin` user, else the default persona)")
+            .option("--file <path>", "Personas file (default: ./spaceboy.verify.json)")
+            .option("--email <email>", "Use the app sign-in kept for this address (`app signin --code`)")
+
+    withTarget(token.command("create"))
+        .description("Create a token and print its secret once (`sbat_...`); send it as `Authorization: Bearer <secret>`")
+        .requiredOption("--name <name>", "What will use the token (\"nightly export\"), 1 to 80 characters")
+        .option("--days <days>", "Days until it expires, 1 to 365 (default 90); a test persona's token at most 7 (1 for an operator persona)")
+        .option("--read-only", "Refuse every mutation made with the token")
+        .option("--operator", "Operator token (only an operator persona or user may create one)")
+        .action(async (rawOptions: TokenCommandOptions & { name: string; days?: string; readOnly?: boolean; operator?: boolean }) => {
+            const json = program.opts<{ json?: boolean }>().json === true
+            const days = rawOptions.days === undefined ? undefined : Number(rawOptions.days)
+            if (days !== undefined && (!Number.isInteger(days) || days < 1 || days > 365)) {
+                throw new CliError("--days must be a whole number from 1 to 365.", EXIT_USAGE)
+            }
+            const data = await callAppForToken<{ createAccessToken: { secret: string; accessToken: AppTokenRow } }>(
+                rawOptions,
+                createAccessTokenMutation,
+                {
+                    input: {
+                        name: rawOptions.name,
+                        expiresInDays: days,
+                        readOnly: rawOptions.readOnly === true,
+                        operator: rawOptions.operator === true,
+                    },
+                },
+            )
+            const created = data.createAccessToken
+            if (json) {
+                printJson(created)
+                return
+            }
+            printLine(`token:      ${created.secret}`)
+            printLine(`id:         ${created.accessToken.id}`)
+            printLine(`name:       ${created.accessToken.name}`)
+            printLine(`access:     ${created.accessToken.readOnly ? "read-only" : "read-write"}${created.accessToken.operator ? ", operator" : ""}`)
+            printLine(`expires:    ${created.accessToken.expiresTime}`)
+            printDiagnostic("Shown once: keep it in an environment variable or the keychain, never in git. A bot should have its own user.")
+        })
+
+    withTarget(token.command("list"))
+        .description("List the caller's tokens (never their secrets)")
+        .action(async (rawOptions: TokenCommandOptions) => {
+            const json = program.opts<{ json?: boolean }>().json === true
+            const data = await callAppForToken<{ accessTokens: AppTokenRow[] }>(rawOptions, accessTokensQuery, {})
+            if (json) {
+                printJson(data.accessTokens)
+                return
+            }
+            if (data.accessTokens.length === 0) {
+                printLine("No access tokens.")
+                return
+            }
+            for (const row of data.accessTokens) {
+                printLine(
+                    `${row.id}  ${row.displayPrefix}…  ${row.status ?? ""}  ${row.readOnly ? "read-only" : "read-write"}${row.operator ? ", operator" : ""}  ` +
+                        `last used ${row.lastUsedTime ?? "never"}  expires ${row.expiresTime}  ${row.name}`,
+                )
+            }
+        })
+
+    withTarget(token.command("revoke"))
+        .description("Revoke one of the caller's tokens by id (aatk_...)")
+        .argument("<id>", "The token id from `app token list`")
+        .action(async (id: string, rawOptions: TokenCommandOptions) => {
+            const json = program.opts<{ json?: boolean }>().json === true
+            const data = await callAppForToken<{ revokeAccessToken: AppTokenRow & { revokedTime?: string } }>(
+                rawOptions,
+                revokeAccessTokenMutation,
+                { input: { objectId: id } },
+            )
+            if (json) {
+                printJson(data.revokeAccessToken)
+                return
+            }
+            printSuccess(`Revoked ${data.revokeAccessToken.id} (${data.revokeAccessToken.name}).`)
+        })
+}
+
+/** Runs one access-token operation on the development app; GraphQL errors become a CliError. */
+async function callAppForToken<T>(
+    rawOptions: TokenCommandOptions,
+    query: string,
+    variables: Record<string, unknown>,
+): Promise<T> {
+    const project = requireProjectId(rawOptions.project)
+    const kept = rawOptions.persona === undefined ? await keptAppSession({ ...rawOptions, project }) : undefined
+    const session =
+        kept ??
+        (await mintDevAppSession({
+            project,
+            environment: rawOptions.environment,
+            persona: personaInput(rawOptions.persona, loadVerifyFile(rawOptions.file)),
+        }))
+    const result = await sendAppGraphql(session, query, variables)
+    const errors = (result.errors ?? []) as Array<{ message?: string; extensions?: { code?: string } }>
+    const first = errors[0]
+    if (first !== undefined) {
+        const unknownField = /Cannot query field "(accessTokens|createAccessToken|revokeAccessToken)"/.test(first.message ?? "")
+        const code = first.extensions?.code
+        // FAILED_PRECONDITION from createAccessToken: a read-write or
+        // longer-than-30-day token needs a sign-in in the last 10 minutes.
+        const signInAgain =
+            code === "FAILED_PRECONDITION" && kept !== undefined
+                ? ` Sign in again (spaceboy app signin --project ${project} --email ${kept.email} --send-code) and retry, or use --persona for a development test token.`
+                : ""
+        throw new CliError(
+            unknownField
+                ? "The app's starter predates access tokens. Upgrade the starter (spaceboy kernel upgrade) and push."
+                : `The app refused: ${first.message ?? "unknown error"}${code ? ` (${code})` : ""}${signInAgain}`,
+            EXIT_FAILURE,
+        )
+    }
+    return result.data as T
 }
 
 /**

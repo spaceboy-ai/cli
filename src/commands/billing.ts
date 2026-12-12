@@ -25,6 +25,7 @@ import {
     SetAutoCapacityData,
     SetAutoTopUpData,
     UsageBillingData,
+    UsageBuildCreditsData,
     UsageSummaryData,
     UsageTopUpWatchData,
     addProjectCapacityMutation,
@@ -43,6 +44,7 @@ import {
     setAutoCapacityMutation,
     setAutoTopUpMutation,
     usageBillingQuery,
+    usageBuildCreditsQuery,
     usageSummaryQuery,
     usageTopUpWatchQuery,
 } from "../operations.js"
@@ -93,6 +95,7 @@ export function registerBillingCommands(program: Command): void {
                 await showLegacyBilling(account, usage, json)
                 return
             }
+            const buildCreditsUsd = await fetchBuildCredits(account.id)
             const coverage = await fetchCoverage(account.id)
             if (json) {
                 // One model: what covers each project. The earlier plans'
@@ -109,7 +112,7 @@ export function registerBillingCommands(program: Command): void {
                         canUseApi: account.canUseApi,
                     },
                     projects: coverageProjects(coverage),
-                    usage,
+                    usage: buildCreditsUsd === undefined ? usage : { ...usage, buildCreditsUsd },
                 })
                 return
             }
@@ -123,7 +126,17 @@ export function registerBillingCommands(program: Command): void {
             }
             printLine("")
             const creditBalanceUsd = usage.creditBalanceUsd + usage.planCreditBalanceUsd
-            printLine(`Credits for iOS and Android app builds: $${creditBalanceUsd.toFixed(2)} available`)
+            if (buildCreditsUsd === undefined) {
+                // An older server cannot say what builds may use; say what is
+                // known rather than a figure builds may not be able to spend.
+                printLine(`Credits: $${creditBalanceUsd.toFixed(2)} (only paid-in credit pays for iOS and Android app builds)`)
+                return
+            }
+            printLine(`Credits for iOS and Android app builds: $${buildCreditsUsd.toFixed(2)} available (paid-in credit only)`)
+            const grantedUsd = Math.max(0, creditBalanceUsd - buildCreditsUsd)
+            if (grantedUsd >= 0.005) {
+                printLine(`Granted credit: $${grantedUsd.toFixed(2)}. It pays for agent time and other usage, not app builds. Add paid credit with \`spaceboy topup <amount>\`.`)
+            }
         })
 
     billing
@@ -1129,16 +1142,7 @@ function printUsageBilling(usageBilling: GqlUsageBilling): void {
                     : ""),
         )
     }
-    const free = usageBilling.freeDevelopmentEnvironmentsInUse
-    printLine(
-        `Free development environment: ${
-            free.length === 0
-                ? "available"
-                : free
-                      .map((entry) => `in use by ${entry.projectName} (${entry.projectId})${entry.asleepSince ? `, asleep since ${entry.asleepSince.slice(0, 10)}` : ""}`)
-                      .join("; ")
-        }`,
-    )
+    printLine(freeDevelopmentLine(usageBilling))
     const cards = usageBilling.savedCards ?? []
     if (cards.length > 0) {
         printLine(cards.length > 1 ? "Saved cards (managed separately):" : "Saved card:")
@@ -1149,6 +1153,35 @@ function printUsageBilling(usageBilling: GqlUsageBilling): void {
     } else if (usageBilling.canManageBilling) {
         printLine("Card and invoices: `spaceboy billing manage`")
     }
+}
+
+/**
+ * The one line `billing show` gives for the free development environment.
+ * With a current server it follows the server's `freeDevelopmentAvailable`,
+ * the computation a push's deploy makes (this organization's allowance and
+ * the per-person cap across organizations), and names who holds each slot.
+ */
+export function freeDevelopmentLine(
+    usageBilling: Pick<GqlUsageBilling, "freeDevelopmentEnvironmentsInUse" | "freeDevelopmentAvailable" | "freeDevelopmentOrganizationsPerPerson" | "freeDevelopmentInOtherOrganizations">,
+): string {
+    const free = usageBilling.freeDevelopmentEnvironmentsInUse
+    const here = free.map((entry) => `in use by ${entry.projectName} (${entry.projectId})${entry.asleepSince ? `, asleep since ${entry.asleepSince.slice(0, 10)}` : ""}`)
+    const elsewhere = usageBilling.freeDevelopmentInOtherOrganizations ?? []
+    const elsewhereText = elsewhere.map((entry) => `${entry.organizationName}: ${entry.projectName} (${entry.projectId})`).join("; ")
+    if (usageBilling.freeDevelopmentAvailable === undefined) {
+        return `Free development environment: ${here.length === 0 ? "available" : here.join("; ")}`
+    }
+    if (usageBilling.freeDevelopmentAvailable) {
+        return `Free development environment: available${elsewhere.length > 0 ? ` (you also use the free tier in other organizations: ${elsewhereText}; at most ${usageBilling.freeDevelopmentOrganizationsPerPerson ?? elsewhere.length} per person)` : ""}`
+    }
+    const reasons: string[] = []
+    if (here.length > 0) {
+        reasons.push(here.join("; "))
+    }
+    if (elsewhere.length >= (usageBilling.freeDevelopmentOrganizationsPerPerson ?? Number.POSITIVE_INFINITY)) {
+        reasons.push(`one person can use the free tier in at most ${usageBilling.freeDevelopmentOrganizationsPerPerson} organizations, and you already do in ${elsewhereText}`)
+    }
+    return `Free development environment: not available (${reasons.join("; ")}). A development deploy here would be refused.`
 }
 
 /** Always-on (keep-warm) add-ons, when the server sends them: one line each, with the price and how to turn it off. */
@@ -1355,4 +1388,15 @@ function envMs(name: string, fallback: number): number {
 
 function sleep(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+/** What app builds may spend (paid-in credit); undefined from a server without the field. */
+async function fetchBuildCredits(accountId: string): Promise<number | undefined> {
+    try {
+        const data = await graphqlRequest<UsageBuildCreditsData>(usageBuildCreditsQuery, { input: { accountId } })
+        const value = data.usageSummary.buildCreditsUsd
+        return typeof value === "number" ? value : undefined
+    } catch {
+        return undefined
+    }
 }

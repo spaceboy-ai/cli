@@ -422,9 +422,14 @@ describe("billing from the CLI", () => {
             },
         })
         mockGraphqlResponse({ usageBilling: usageBilling([project("WARNING", 85)]) })
+        // Only paid-in credit funds builds: the $2.00 granted here funds none.
+        mockGraphqlResponse({ usageSummary: { buildCreditsUsd: 0 } })
 
         expect(await run(["billing", "show"])).toBe(0)
         const output = stdoutLines.join("")
+        expect(output).toContain("Credits for iOS and Android app builds: $0.00 available (paid-in credit only)")
+        expect(output).toContain("Granted credit: $2.00. It pays for agent time and other usage, not app builds.")
+        expect(output).not.toContain("$2.00 available")
         expect(output).toContain(`$${P} a month per published project. Need more room? Add capacity for $${P} a month.`)
         expect(output).toContain("85% of included backend time")
         expect(output).toContain("nearing its included room")
@@ -434,6 +439,26 @@ describe("billing from the CLI", () => {
         expect(output).toContain("Credits for iOS and Android app builds")
         // A read never opens the card portal.
         expect(JSON.stringify(fetchMock.mock.calls)).not.toContain("createBillingPortalSession")
+    })
+
+    it("billing show --json carries the build-fundable amount, and an older server still gets an honest line", async () => {
+        const summary = { usageSummary: { creditBalanceUsd: 12, planCreditBalanceUsd: 2, recentEntries: [] } }
+        mockGraphqlResponse(currentUserData)
+        mockGraphqlResponse(summary)
+        mockGraphqlResponse({ usageBilling: usageBilling([project("WARNING", 10)]) })
+        mockGraphqlResponse({ usageSummary: { buildCreditsUsd: 10 } })
+        expect(await run(["--json", "billing", "show"])).toBe(0)
+        expect(JSON.parse(stdoutLines.join("")).usage.buildCreditsUsd).toBe(10)
+
+        stdoutLines.length = 0
+        mockGraphqlResponse(currentUserData)
+        mockGraphqlResponse(summary)
+        mockGraphqlResponse({ usageBilling: usageBilling([project("WARNING", 10)]) })
+        mockGraphqlResponse(undefined, [{ message: 'Cannot query field "buildCreditsUsd" on type "UsageSummary".' }])
+        expect(await run(["billing", "show"])).toBe(0)
+        const output = stdoutLines.join("")
+        expect(output).toContain("only paid-in credit pays for iOS and Android app builds")
+        expect(output).not.toContain("Credits for iOS and Android app builds")
     })
 
     it("billing show says a staff-exempt project is exempt from included-room limits until a date, not over its room", async () => {

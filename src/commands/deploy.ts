@@ -753,6 +753,7 @@ export async function waitForDeploy(deployId: string, timeoutMinutes: number): P
     const startedAt = Date.now()
     const deadline = startedAt + timeoutMinutes * 60_000
     let lastPhase: string | null = null
+    let lastHold: string | null = null
     let lastPrintedAt = startedAt
     for (;;) {
         const data = await readThroughApiOutages(
@@ -783,7 +784,16 @@ export async function waitForDeploy(deployId: string, timeoutMinutes: number): P
             lastPrintedAt = Date.now()
             const expectation = deploy.status === "RUNNING" && deploy.stage ? stageExpectations[deploy.stage] : undefined
             printDiagnostic(`Deploy ${deploy.id}: ${phase}${expectation ? `: ${expectation}` : ""}`)
-        } else if (!terminalStatuses.has(deploy.status) && Date.now() - lastPrintedAt >= deployHeartbeat.intervalMs) {
+        }
+        // Why a deploy that has not started is waiting (e.g. its place in
+        // line for a database slot), printed whenever it changes.
+        const hold = !terminalStatuses.has(deploy.status) ? deploy.holdReason ?? null : null
+        if (hold !== null && hold !== lastHold) {
+            lastPrintedAt = Date.now()
+            printDiagnostic(`Deploy ${deploy.id}: ${hold}`)
+        }
+        lastHold = hold
+        if (!terminalStatuses.has(deploy.status) && Date.now() - lastPrintedAt >= deployHeartbeat.intervalMs) {
             lastPrintedAt = Date.now()
             const minutes = Math.max(1, Math.round((Date.now() - startedAt) / 60_000))
             printDiagnostic(`Deploy ${deploy.id}: still ${phase}, ${minutes} min so far`)
@@ -987,11 +997,23 @@ export function formatDeployStageTimings(deploy: GqlDeploy): string | undefined 
     return `Stage times: ${timings.map((timing) => `${timing.stage} ${formatSeconds(timing.seconds)}`).join(", ")}; total ${formatSeconds(total)}`
 }
 
-/** "  CLONING: launch:machine-start 41.2s, clone 2.1s", one line per stage that has steps. */
+/**
+ * "  CLONING: launch:machine-start 41.2s, clone 2.1s", one line per stage that has steps, then
+ * "  launch: pooled" or "  launch: cold" (how the deploy machine was obtained; the pooled/cold
+ * markers are not timings).
+ */
 export function formatDeployStepTimings(deploy: GqlDeploy): string[] {
-    return deployStageTimings(deploy)
-        .filter((timing) => timing.steps && timing.steps.length > 0)
-        .map((timing) => `  ${timing.stage}: ${timing.steps!.map((step) => `${step.name} ${(step.ms / 1000).toFixed(1)}s`).join(", ")}`)
+    const markers = new Set(["launch:pooled", "launch:cold"])
+    const all = deployStageTimings(deploy).flatMap((timing) => timing.steps ?? [])
+    const lines = deployStageTimings(deploy)
+        .map((timing) => ({ stage: timing.stage, steps: (timing.steps ?? []).filter((step) => !markers.has(step.name)) }))
+        .filter((timing) => timing.steps.length > 0)
+        .map((timing) => `  ${timing.stage}: ${timing.steps.map((step) => `${step.name} ${(step.ms / 1000).toFixed(1)}s`).join(", ")}`)
+    const launch = all.find((step) => markers.has(step.name))
+    if (launch) {
+        lines.push(`  launch: ${launch.name === "launch:pooled" ? "pooled" : "cold"}`)
+    }
+    return lines
 }
 
 /** What a finished deploy did with the backend, when it did not deploy it, and how long each stage took. */
@@ -1101,8 +1123,16 @@ function deployInProgressOf(error: unknown): DeployInProgressRefusal | undefined
 export interface DeployEndpoints {
     appUrl: string | null
     graphqlUrl: string | null
+    /** The built-in sign-in service (/otp, /verify, /token ...); null when the API address is not the usual shape. */
+    authUrl: string | null
     /** Append an exported function's name, e.g. hooks__request__api. */
     functionsBaseUrl: string | null
+}
+
+/** The sign-in service sits beside the GraphQL API: the same address with `auth__request__api` as the function. */
+export function authUrlOf(graphqlUrl: string | null): string | null {
+    const suffix = "graphql__request__api"
+    return graphqlUrl !== null && graphqlUrl.endsWith(suffix) ? `${graphqlUrl.slice(0, -suffix.length)}auth__request__api` : null
 }
 
 /**
@@ -1120,6 +1150,7 @@ export async function deployEndpoints(deploy: GqlDeploy): Promise<DeployEndpoint
         return {
             appUrl: deploy.resultUrl ?? infra?.hostingUrl ?? null,
             graphqlUrl,
+            authUrl: authUrlOf(graphqlUrl),
             functionsBaseUrl:
                 graphqlUrl !== null && graphqlUrl.endsWith("graphql__request__api")
                     ? graphqlUrl.slice(0, -"graphql__request__api".length)
@@ -1136,6 +1167,9 @@ export function printEndpoints(endpoints: DeployEndpoints): void {
     }
     if (endpoints.graphqlUrl) {
         printLine(`GraphQL:    ${endpoints.graphqlUrl}`)
+    }
+    if (endpoints.authUrl) {
+        printLine(`Auth:       ${endpoints.authUrl}  (native apps: see AGENTS.md, "Calling the backend from a native app")`)
     }
     if (endpoints.functionsBaseUrl) {
         printLine(

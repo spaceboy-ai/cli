@@ -16,10 +16,11 @@ import {
 } from "../operations.js"
 import { printDiagnostic, printJson, printLine, printSuccess } from "../output.js"
 import { readProjectLink } from "../projectLink.js"
-import { newIdempotencyKey } from "../resolve.js"
+import { developmentDeployWarning, DevelopmentDeployWarning, printDevelopmentDeployWarning } from "../pushPreflight.js"
+import { applyOrgOption, newIdempotencyKey } from "../resolve.js"
 import { awaitDeviceLogin, beginDeviceLogin, DeviceLogin, printVerification } from "./auth.js"
 import { initProject } from "./init.js"
-import { resolveTemplateKey } from "./projects.js"
+import { DEFAULT_STARTER, resolveTemplateKey } from "./projects.js"
 
 /** The guide on the site this CLI talks to (dev.spaceboy.ai for a development login). */
 export function quickstartUrl(): string {
@@ -41,11 +42,12 @@ export function registerStartCommands(program: Command): void {
         )
         .option("--name <name>", "Project name", "my-app")
         .option("--dir <path>", "Folder to create (default: ./<name>)")
-        .option("--template <key>", "Starter: full-stack (sign-in, Postgres, functions) or a template key", "full-stack")
+        .option("--template <key>", "Starter: full-stack (sign-in, Postgres, functions), blank (client-only) or a template key", DEFAULT_STARTER)
+        .option("--org <name|id>", "Organization to create the project in, by name or id (an alias for SPACEBOY_ACCOUNT, for this command only; default: your default organization)")
         .option("--org-name <name>", "Organization to create when you have none (default: \"<your first name>'s workspace\")")
         .option("--yes", "Accepted for scripts; start never asks questions")
         .action(
-            async (options: { name: string; dir?: string; template: string; orgName?: string; yes?: boolean }) => {
+            async (options: { name: string; dir?: string; template: string; org?: string; orgName?: string; yes?: boolean }) => {
                 const json = program.opts<{ json?: boolean }>().json === true
                 const dir = resolve(options.dir ?? slugForFolder(options.name))
                 const rerun = startCommand(options)
@@ -74,6 +76,7 @@ export function registerStartCommands(program: Command): void {
                     await logIn(json, rerun)
                 }
 
+                await applyOrgOption(options.org)
                 const user = (await graphqlRequest<CurrentUserData>(currentUserQuery)).currentUser
                 let accountName = user.currentAccount?.name
                 if (!user.currentAccount && options.orgName !== undefined) {
@@ -107,8 +110,13 @@ export function registerStartCommands(program: Command): void {
                     })
                 ).createProject
 
+                // Before any code is written: would the first development deploy be refused?
+                const warning = await developmentDeployWarning(project.id)
+                if (warning !== undefined) {
+                    printDevelopmentDeployWarning(warning)
+                }
                 const result = await initProject({ project: project.id, dir, progress: !json })
-                finish(json, project.id, result.dir)
+                finish(json, project.id, result.dir, warning)
             },
         )
 }
@@ -161,11 +169,15 @@ async function logIn(json: boolean, rerun: string): Promise<void> {
     )
 }
 
-function finish(json: boolean, projectId: string, dir: string): void {
+function finish(json: boolean, projectId: string, dir: string, warning?: DevelopmentDeployWarning): void {
     const next =
         `Read AGENTS.md in ${dir}, build your app there, commit (git add -A && git commit -m "..."), ` +
         `then run \`spaceboy push\` to check it, deploy it and get its URL. Guide: ${quickstartUrl()}`
     if (json) {
+        if (warning !== undefined) {
+            printJson({ projectId, dir, next, developmentDeploy: warning })
+            return
+        }
         printJson({ projectId, dir, next })
         return
     }
@@ -181,7 +193,7 @@ function finish(json: boolean, projectId: string, dir: string): void {
 }
 
 /** The command to run again, repeating the flags given. */
-function startCommand(options: { name: string; dir?: string; template: string; orgName?: string }): string {
+function startCommand(options: { name: string; dir?: string; template: string; org?: string; orgName?: string }): string {
     const parts = ["spaceboy start"]
     if (options.name !== "my-app") {
         parts.push(`--name ${JSON.stringify(options.name)}`)
@@ -189,7 +201,10 @@ function startCommand(options: { name: string; dir?: string; template: string; o
     if (options.dir !== undefined) {
         parts.push(`--dir ${JSON.stringify(options.dir)}`)
     }
-    if (options.template !== "full-stack") {
+    if (options.org !== undefined) {
+        parts.push(`--org ${JSON.stringify(options.org)}`)
+    }
+    if (options.template !== DEFAULT_STARTER) {
         parts.push(`--template ${options.template}`)
     }
     if (options.orgName !== undefined) {

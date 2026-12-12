@@ -180,6 +180,16 @@ spaceboy app verify                     # the smoke steps in spaceboy.verify.jso
   address (example.com, .test …) is never sent, its code is kept in the
   environment's test inbox (`mail test-inbox`). Production refuses test
   addresses.
+- `app token create --name "<what uses it>"` (`--read-only`, `--days`,
+  `--persona`, `--operator`), `app token list` and `app token revoke <id>`
+  manage personal access tokens on the deployed development app, as the user
+  kept by `app signin --code` or a test persona. A token (`sbat_...`) runs as
+  its user for scripts, bots and desktop tools; the secret is printed once. A
+  test persona's token works only on development and lasts at most 7 days
+  (1 for an operator persona). A read-write or longer-than-30-day token for
+  the kept user needs an `app signin` within the last 10 minutes; production tokens are made
+  in the app's Settings. Needs a starter with access tokens (the app's
+  `docs/clients.md`).
 - Mail modes (`mail mode`): `held` keeps everything in the log (on
   development sign-in codes too; production, held by default, still sends
   sign-in codes), `redirect` (development default) sends app mail to one
@@ -206,6 +216,7 @@ spaceboy app verify                     # the smoke steps in spaceboy.verify.jso
 | `domains list` / `add` / `check` / `remove` | Serve an environment from your own hostname |
 | `mail status` / `quota` / `mode` / `send` / `log` / `tail` / `show` / `suppressions` / `rotate-token` / `domains` | Send and receive email through the platform mail gateway: mode, caps, test sends, the message log, token rotation, mail domains and their DNS records |
 | `build ios\|android`, `builds`, `build-cancel` | TestFlight and signed-APK builds (needs the `IOS`/`ANDROID` capability; iOS needs a connected Apple account) |
+| `platforms enable\|disable ios\|android` | Turn a phone platform on or off for a project (edits `platforms` in `repobot.deploy.json`; prints the credentials to connect and the first priced build; nothing is built or charged) |
 | `integrations elevenlabs connect\|status\|disconnect` | Bring your own ElevenLabs key for speech (`--key-file`, piped on stdin or typed at a hidden prompt; never an argument, never printed); without one, AI apps use the platform's AI gateway on credits |
 | `integrations stripe connect\|status\|disconnect` | Connect the Stripe secret key a payments app goes live with (piped on stdin or typed at a hidden prompt; never an argument, never printed), see which key a project's production deploys use, remove it. `connect --development` takes a test-mode key for development deploys only (real Stripe test checkout there; never used by production) |
 | `integrations apple\|apple-push\|firebase-push connect\|status\|disconnect` | Connect the App Store Connect key (iOS builds) and the APNs / Firebase push keys from a file or stdin; never printed |

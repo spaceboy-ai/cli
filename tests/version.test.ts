@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest"
 import { CLI_VERSION, compareVersions } from "../src/version.js"
 
 /** Versions already on npm (tagged cli-v<version>); the next release must be newer. */
-const PUBLISHED = ["0.3.1", "0.5.0", "0.6.0", "0.7.0", "0.8.0", "0.9.0", "0.10.0"]
+const PUBLISHED = ["0.3.1", "0.5.0", "0.6.0", "0.7.0", "0.8.0", "0.9.0", "0.10.0", "0.11.0"]
 
 describe("CLI version", () => {
     const root = join(import.meta.dirname, "..")

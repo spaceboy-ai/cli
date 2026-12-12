@@ -109,6 +109,7 @@ describe("spaceboy start", () => {
         mockGraphql({ currentUser: { id: "u1", email: "a@b.test", username: "a", currentAccount: null, accounts: [] } })
         mockGraphql({ ensureFirstOrganization: { created: true, account: { ...account, id: "acct_1", name: "A's workspace" } } })
         mockGraphql({ createProject: { id: "prj_1", accountId: "acct_1", name: "Notes App", environmentCount: 0, createdTime: "x" } })
+        mockGraphql({ deployAdmissionCheck: { admitted: true, mainHeadSha: null } })
         mockGraphql(undefined, [{ message: "The project's repository is not ready yet. Try again in a minute.", extensions: { code: "FAILED_PRECONDITION" } }])
         mockGraphql({ createProjectSourceDownload: { url: "https://codeload.test/x", ref: "main", expiresAt: "x" } })
         fetchMock.mockResolvedValueOnce({ ok: true, status: 200, body: Readable.toWeb(createReadStream(starterTarball())) })
@@ -139,6 +140,7 @@ describe("spaceboy start", () => {
         process.env["SPACEBOY_API_KEY"] = "rbk_test"
         mockGraphql({ currentUser: { id: "u1", email: "a@b.test", username: "a", currentAccount: account, accounts: [account] } })
         mockGraphql({ createProject: { id: "prj_1", accountId: "acct_1", name: "Notes App", environmentCount: 0, createdTime: "x" } })
+        mockGraphql({ deployAdmissionCheck: { admitted: true, mainHeadSha: null } })
         const notReady = [{ message: "The project's repository is not ready yet. Try again in a minute.", extensions: { code: "FAILED_PRECONDITION" } }]
         mockGraphql(undefined, notReady)
         mockGraphql(undefined, notReady)
@@ -156,6 +158,7 @@ describe("spaceboy start", () => {
         mockGraphql({ currentUser: { id: "u1", email: "a@b.test", username: "a", currentAccount: null, accounts: [] } })
         mockGraphql({ createAccount: { ...account, id: "acct_9", name: "Acme" } })
         mockGraphql({ createProject: { id: "prj_9", accountId: "acct_9", name: "notes", environmentCount: 0, createdTime: "x" } })
+        mockGraphql({ deployAdmissionCheck: { admitted: true, mainHeadSha: null } })
         mockStarterDownload()
 
         expect(await run(["--json", "start", "--name", "notes", "--org-name", "Acme"])).toBe(0)
@@ -173,6 +176,7 @@ describe("spaceboy start", () => {
         mockGraphql({ currentUser: { id: "u1", email: "a@b.test", username: "a", currentAccount: null, accounts: [] } })
         mockGraphql({ ensureFirstOrganization: { created: false, account: { ...account, id: "acct_team", name: "Team" } } })
         mockGraphql({ createProject: { id: "prj_3", accountId: "acct_team", name: "notes", environmentCount: 0, createdTime: "x" } })
+        mockGraphql({ deployAdmissionCheck: { admitted: true, mainHeadSha: null } })
         mockStarterDownload()
 
         expect(await run(["start", "--name", "notes"])).toBe(0)
@@ -185,6 +189,7 @@ describe("spaceboy start", () => {
         process.env["SPACEBOY_API_KEY"] = "rbk_test"
         mockGraphql({ currentUser: { id: "u1", email: "a@b.test", username: "a", currentAccount: { ...account, name: "Mine" }, accounts: [] } })
         mockGraphql({ createProject: { id: "prj_4", accountId: "acct_1", name: "notes", environmentCount: 0, createdTime: "x" } })
+        mockGraphql({ deployAdmissionCheck: { admitted: true, mainHeadSha: null } })
         mockStarterDownload()
 
         expect(await run(["--json", "start", "--name", "notes"])).toBe(0)
@@ -215,6 +220,7 @@ describe("spaceboy start", () => {
     it("projects create maps --template full-stack to the full-stack starter's key", async () => {
         process.env["SPACEBOY_API_KEY"] = "rbk_test"
         mockGraphql({ createProject: { id: "prj_2", accountId: "acct_1", name: "n", environmentCount: 0, createdTime: "x" } })
+        mockGraphql({ deployAdmissionCheck: { admitted: true, mainHeadSha: null } })
 
         expect(await run(["--json", "projects", "create", "--name", "n", "--template", "full-stack"])).toBe(0)
         expect(JSON.parse(queries()[0]!).variables.input.fields.templateKey).toBe("repobot-auth")

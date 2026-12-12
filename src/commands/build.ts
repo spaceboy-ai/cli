@@ -207,6 +207,10 @@ export function registerBuildCommands(program: Command): void {
             if (buildLog.failedSteps.length > 0) {
                 printDiagnostic(`Failed step: ${buildLog.failedSteps.join(", ")}`)
             }
+            const side = failureSideText(buildLog.failureClass)
+            if (side) {
+                printDiagnostic(`Failed on: ${side} (${buildLog.failureClass ?? ""})`)
+            }
         })
 }
 
@@ -394,7 +398,22 @@ function printBuilds(builds: MobileBuild[]): void {
     )
 }
 
+/** Whose side a failed build failed on, in words (the server's failureClass). */
+export function failureSideText(failureClass: string | null | undefined): string | undefined {
+    if (failureClass === "PLATFORM") {
+        return "a step of Spaceboy's, not your project"
+    }
+    if (failureClass === "CUSTOMER") {
+        return "the project's own build"
+    }
+    return undefined
+}
+
 function buildResultCell(build: MobileBuild): string {
+    const side = build.status === "FAILED" ? failureSideText(build.failureClass) : undefined
+    if (side) {
+        return `failed: ${side}`
+    }
     if ("testflightUrl" in build && build.testflightUrl) {
         return build.testflightUrl
     }

@@ -623,5 +623,31 @@ describe("cold-start findings", () => {
             expect(stderr.match(/still RUNNING \(DEPLOYING_BACKEND\), 1 min so far/g)).toHaveLength(1)
             expect(stderr).toContain("Deploy edp_1: SUCCEEDED (FINALIZING)")
         })
+
+        it("says where it stands in line while it waits for a database slot", async () => {
+            vi.useFakeTimers()
+            const repo = makeRepo()
+            mockPushUntilDeploy()
+            const waiting = (position: number): Record<string, unknown> => ({
+                ...succeededDeploy,
+                status: "PROVISIONING_INFRA",
+                stage: null,
+                holdReason: `Waiting for a database slot: position ${position} of 9. New databases on the shared database server are created one at a time; this deploy continues on its own when its turn comes.`,
+            })
+            mockGraphql({ environmentDeployById: waiting(7) })
+            mockGraphql({ environmentDeployById: waiting(7) })
+            mockGraphql({ environmentDeployById: waiting(3) })
+            mockGraphql({ environmentDeployById: { ...succeededDeploy, stage: "FINALIZING" } })
+            mockGraphql(infrastructure)
+
+            const result = run(["push", "--project", "prj_1", "--source", repo, "--acknowledge", "d".repeat(64)])
+            await vi.advanceTimersByTimeAsync(30_000)
+            expect(await result).toBe(0)
+
+            const stderr = stderrLines.join("")
+            expect(stderr.match(/Waiting for a database slot: position 7 of 9/g)).toHaveLength(1)
+            expect(stderr).toContain("Deploy edp_1: Waiting for a database slot: position 3 of 9")
+            expect(stderr).toContain("Deploy edp_1: SUCCEEDED (FINALIZING)")
+        })
     })
 })

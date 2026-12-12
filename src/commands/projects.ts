@@ -14,14 +14,22 @@ import {
     projectsQuery,
 } from "../operations.js"
 import { formatInstant, printDiagnostic, printJson, printLine, printSuccess, printTable } from "../output.js"
-import { newIdempotencyKey } from "../resolve.js"
+import { developmentDeployWarning, printDevelopmentDeployWarning } from "../pushPreflight.js"
+import { applyOrgOption, newIdempotencyKey } from "../resolve.js"
 import { registerAdoptCommands } from "./adopt.js"
 import { formatContractStanding, formatStarterBaseline } from "./kernel.js"
 
 /** Client-side names for starters; the server keeps its template keys. */
 const templateAliases: Record<string, string> = {
     "full-stack": "repobot-auth",
+    // The blank client-only starter (no backend), now only on request.
+    blank: "repobot-placeholder",
 }
+
+/** The starter `projects create` and `start` both use when --template is not given. */
+export const DEFAULT_STARTER = "full-stack"
+
+const ORG_HELP = "Organization to act in, by name or id (an alias for SPACEBOY_ACCOUNT, for this command only; default: your default organization)"
 
 /** `full-stack` → `repobot-auth`; anything else passes through as a template key. */
 export function resolveTemplateKey(template: string | undefined): string | undefined {
@@ -39,7 +47,9 @@ export function registerProjectsCommands(program: Command): void {
     projects
         .command("list")
         .description("List projects")
-        .action(async () => {
+        .option("--org <name|id>", ORG_HELP)
+        .action(async (options: { org?: string }) => {
+            await applyOrgOption(options.org)
             const json = program.opts<{ json?: boolean }>().json === true
             const data = await graphqlRequest<ProjectsData>(projectsQuery, {
                 input: { connection: connectionInput(100) },
@@ -106,11 +116,13 @@ export function registerProjectsCommands(program: Command): void {
         .requiredOption("--name <name>", "Project name")
         .option(
             "--template <key>",
-            "Starter: full-stack (the full-stack starter: sign-in, Postgres, functions) or a template key; defaults to the blank client-only starter",
+            `Starter: full-stack (sign-in, Postgres, functions), blank (client-only, no backend) or a template key; default: ${DEFAULT_STARTER}, the same as \`spaceboy start\``,
         )
-        .action(async (options: { name: string; template?: string }) => {
+        .option("--org <name|id>", ORG_HELP)
+        .action(async (options: { name: string; template?: string; org?: string }) => {
+            await applyOrgOption(options.org)
             const json = program.opts<{ json?: boolean }>().json === true
-            const templateKey = resolveTemplateKey(options.template)
+            const templateKey = resolveTemplateKey(options.template ?? DEFAULT_STARTER)
             const data = await graphqlRequest<CreateProjectData>(createProjectMutation, {
                 input: {
                     fields: {
@@ -120,14 +132,22 @@ export function registerProjectsCommands(program: Command): void {
                     idempotencyKey: newIdempotencyKey(),
                 },
             })
+            // Before any code is written: would the first development deploy be refused?
+            const warning = await developmentDeployWarning(data.createProject.id)
             if (json) {
-                printJson(data.createProject)
+                printJson(warning === undefined ? data.createProject : { ...data.createProject, developmentDeploy: warning })
+                if (warning !== undefined) {
+                    printDevelopmentDeployWarning(warning)
+                }
                 return
             }
             printTable(
                 ["ID", "NAME"],
                 [[data.createProject.id, data.createProject.name]],
             )
+            if (warning !== undefined) {
+                printDevelopmentDeployWarning(warning)
+            }
         })
 
     projects

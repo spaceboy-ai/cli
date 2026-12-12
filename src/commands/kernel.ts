@@ -13,7 +13,9 @@ import {
     PrepareStarterUpgradeData,
     prepareStarterUpgradeMutation,
     ProjectKernelStatusData,
+    EnsureKernelCurrentData,
     RequestKernelRefreshData,
+    ensureKernelCurrentMutation,
     projectKernelStatusQuery,
     requestKernelRefreshMutation,
 } from "../operations.js"
@@ -84,13 +86,33 @@ export function registerKernelCommands(program: Command): void {
     kernel
         .command("refresh <projectId>")
         .description(
-            "Server-side design-system refresh (not the contract upgrade; for that use `kernel upgrade`): the platform "
-                + "prepares a mechanical branch (pristine files replaced in one commit) and "
-                + "dispatches a tracked task to land it — drifted files reconciled by hand, "
-                + "KERNEL-WORKAROUND overrides retired — through the normal CI gates",
+            "Server-side kernel refresh (not the contract upgrade; for that use `kernel upgrade`): when every changed file "
+                + "is still pristine the platform lands it mechanically (branch, pull request, merge); otherwise it prepares "
+                + "the mechanical branch and dispatches a tracked task to reconcile drifted files and retire "
+                + "KERNEL-WORKAROUND overrides, through the normal CI gates",
         )
         .action(async (projectId: string) => {
             const json = program.opts<{ json?: boolean }>().json === true
+            // A refresh with nothing to reconcile lands mechanically (branch,
+            // pull request, merge; post-merge CI guards it) and needs no
+            // workspace agent; only drift that takes judgment dispatches one.
+            const converged = (
+                await graphqlRequest<EnsureKernelCurrentData>(ensureKernelCurrentMutation, { input: { projectId } })
+            ).ensureKernelCurrent
+            if (converged.state !== "NEEDS_AGENT") {
+                if (json) {
+                    printJson({ landed: converged.state, ...converged })
+                    return
+                }
+                printLine(
+                    converged.state === "CURRENT"
+                        ? "The kernel is already current; nothing to refresh."
+                        : converged.state === "AUTO_MERGED"
+                          ? `Refreshed to ${(converged.toKernelRef ?? "").slice(0, 12)} mechanically: ${String(converged.mergedFileCount)} files merged (no agent needed). It deploys like any merge to main.`
+                          : `A refresh to ${(converged.toKernelRef ?? "").slice(0, 12)} is already in progress (its kernel-refresh branch exists); nothing new was started.`,
+                )
+                return
+            }
             const data = await graphqlRequest<RequestKernelRefreshData>(
                 requestKernelRefreshMutation,
                 { input: { projectId, idempotencyKey: newIdempotencyKey() } },

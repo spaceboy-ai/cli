@@ -1279,6 +1279,65 @@ describe("spaceboy CLI", () => {
         expect(stdoutLines.join("") + stderrLines.join("")).toContain("BUILD_CREDITS_REQUIRED")
     })
 
+    it("build refused for credits keeps its code, exit 4, amounts and top-up command (no generic enrichment)", async () => {
+        const message =
+            "An iOS build costs $0.12 a minute and can run up to 60 minutes, so it needs $7.20 of paid credits set aside before it starts; you have $0.00 available for builds. Add credits with `spaceboy topup 10`, then start the build again. Nothing was charged."
+        mockGraphqlResponse(null, [
+            {
+                message,
+                extensions: {
+                    code: "RESOURCE_EXHAUSTED",
+                    // The real server also attaches the balance (which counts granted credit).
+                    usage: { creditBalanceUsd: 2, planCreditBalanceUsd: 0, minimumTopUpUsd: 10, maximumTopUpUsd: 1000, hasSavedPaymentMethod: false },
+                    usageBilling: { code: "BUILD_CREDITS_REQUIRED", projectId: "prj_1", neededUsd: 7.2, availableUsd: 0, nextCommand: "spaceboy topup 10" },
+                },
+            },
+        ])
+        const exitCode = await run(["--json", "build", "ios", "--project", "prj_1", "--confirm-charge", "0.12"])
+
+        expect(exitCode).toBe(4)
+        // One request only: no usage-summary or checkout follow-up.
+        expect(fetchMock).toHaveBeenCalledTimes(1)
+        const error = JSON.parse(stdoutLines.join("")).error
+        expect(error.code).toBe("BUILD_CREDITS_REQUIRED")
+        expect(error.action).toEqual({ kind: "run_command", value: "spaceboy topup 10" })
+        expect(error.details.usageBilling).toMatchObject({ neededUsd: 7.2, availableUsd: 0 })
+        expect(error.message).not.toContain("$2.00")
+        expect(stderrLines.join("")).toContain("$0.00 available for builds")
+    })
+
+    it("build refused for credits by a server that sends a bare top-up command gets the amount filled in", async () => {
+        mockGraphqlResponse(null, [
+            {
+                message: "An iOS build needs $7.20 of paid credits set aside; you have $0.00 available for builds.",
+                extensions: { code: "RESOURCE_EXHAUSTED", usageBilling: { code: "BUILD_CREDITS_REQUIRED", projectId: "prj_1", neededUsd: 7.2, nextCommand: "spaceboy topup" } },
+            },
+        ])
+        expect(await run(["build", "ios", "--project", "prj_1", "--confirm-charge", "0.12"])).toBe(4)
+        expect(stderrLines.join("")).toContain("`spaceboy topup 10`")
+    })
+
+    it("platforms enable ios turns the platform on and prints the credentials and the priced first build", async () => {
+        mockGraphqlResponse({ setProjectPlatform: { projectId: "prj_1", platforms: ["WEB", "IOS"], hasIosApp: true, hasAndroidApp: false } })
+        expect(await run(["platforms", "enable", "ios", "--project", "prj_1"])).toBe(0)
+        const body = JSON.parse(fetchMock.mock.calls[0]![1].body)
+        expect(body.variables.input).toMatchObject({ projectId: "prj_1", platform: "IOS", enabled: true })
+        const output = stdoutLines.join("") + stderrLines.join("")
+        expect(output).toContain("iOS enabled")
+        expect(output).toContain("WEB, IOS")
+        expect(output).toContain("spaceboy integrations apple connect")
+        expect(output).toContain("spaceboy build ios --confirm-charge 0.12")
+    })
+
+    it("platforms disable android --json reports the result and no next steps; unknown platforms are usage errors", async () => {
+        mockGraphqlResponse({ setProjectPlatform: { projectId: "prj_1", platforms: ["WEB"], hasIosApp: false, hasAndroidApp: false } })
+        expect(await run(["--json", "platforms", "disable", "android", "--project", "prj_1"])).toBe(0)
+        expect(JSON.parse(stdoutLines.join(""))).toEqual({ projectId: "prj_1", platform: "ANDROID", enabled: false, platforms: ["WEB"], manifest: "repobot.deploy.json", next: [] })
+        fetchMock.mockClear()
+        expect(await run(["platforms", "enable", "web", "--project", "prj_1"])).toBe(2)
+        expect(fetchMock).not.toHaveBeenCalled()
+    })
+
     it("build-logs prints the latest build's log, and the note when there is none", async () => {
         mockGraphqlResponse({ androidBuilds: [{ ...iosBuildFixture, id: "adb_9", kind: "APK", apkDownloadUrl: null, testflightUrl: undefined }] })
         mockGraphqlResponse({
@@ -1319,6 +1378,27 @@ describe("spaceboy CLI", () => {
         const output = stdoutLines.join("")
         expect(output).toContain("adb_2")
         expect(output).toContain("SUCCEEDED/PUBLISHING")
+    })
+
+    it("builds and build-logs say whose side a failed build failed on", async () => {
+        mockGraphqlResponse({
+            androidBuilds: [
+                { ...iosBuildFixture, id: "adb_3", kind: "APK", status: "FAILED", stage: "BUILDING", apkDownloadUrl: null, testflightUrl: undefined, failureClass: "PLATFORM" },
+                { ...iosBuildFixture, id: "adb_4", kind: "APK", status: "FAILED", stage: "BUILDING", apkDownloadUrl: null, testflightUrl: undefined, failureClass: "CUSTOMER" },
+            ],
+        })
+        expect(await run(["builds", "android", "--project", "prj_1"])).toBe(0)
+        expect(JSON.parse(fetchMock.mock.calls[0]![1].body).query).toContain("failureClass")
+        const output = stdoutLines.join("")
+        expect(output).toContain("failed: a step of Spaceboy's, not your project")
+        expect(output).toContain("failed: the project's own build")
+
+        stdoutLines.length = 0
+        mockGraphqlResponse({
+            androidBuildLog: { buildId: "adb_3", available: true, text: "ok", truncated: false, failedSteps: ["Stamp app icon"], note: null, failureClass: "PLATFORM" },
+        })
+        expect(await run(["build-logs", "android", "--build", "adb_3"])).toBe(0)
+        expect(stderrLines.join("")).toContain("Failed on: a step of Spaceboy's, not your project (PLATFORM)")
     })
 
     it("agent message sends the prompt once the session is ready", async () => {
@@ -4104,6 +4184,25 @@ describe("spaceboy CLI", () => {
         expect(output.checkoutUrl).toBe("https://checkout.stripe.test/cs_alias")
     })
 
+    it("a rate limit (RESOURCE_EXHAUSTED without the credit-wall prefix) is not shown as out of credits", async () => {
+        process.env["REPOBOT_ACCOUNT"] = "acct_1"
+        mockGraphqlResponse(undefined, [
+            {
+                message: "GitHub is rate-limiting repository writes and the next 3 minutes are already booked by other projects. Nothing was changed; try again in 3 minutes.",
+                extensions: { code: "RESOURCE_EXHAUSTED" },
+            },
+        ])
+
+        const exitCode = await run(["--json", "whoami"])
+
+        expect(exitCode).toBe(1)
+        const output = JSON.parse(stdoutLines.join(""))
+        expect(output.error.message).toContain("try again in 3 minutes")
+        expect(output.error.message).not.toContain("available")
+        // No usage summary or checkout was requested for it.
+        expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+
     it("out-of-credits errors gain the balance and a minted checkout link on any command", async () => {
         process.env["REPOBOT_ACCOUNT"] = "acct_1"
         mockGraphqlResponse(undefined, [
@@ -4693,6 +4792,121 @@ describe("spaceboy CLI", () => {
         expect(appInit.headers.authorization).toBe("bearer eyJ.mock.token")
         const appBody = JSON.parse(appInit.body)
         expect(appBody.query).toBe("query { me { email } }")
+    })
+
+    it("app token create mints a test session, calls createAccessToken on the app and prints the secret once", async () => {
+        mockGraphqlResponse({
+            mintDevAppSession: {
+                accessToken: "eyJ.mock.token",
+                tokenType: "bearer",
+                expiresInSeconds: 900,
+                email: "test-user@myapp-dev.dev.spaceboy.test",
+                graphqlUrl: "https://myapp-dev.example.app/graphql",
+                environmentId: "env_dev",
+            },
+        })
+        fetchMock.mockResolvedValueOnce({
+            ok: true,
+            status: 200,
+            json: async () => ({
+                data: {
+                    createAccessToken: {
+                        secret: "sbat_secret",
+                        accessToken: {
+                            id: "aatk_1",
+                            name: "nightly",
+                            displayPrefix: "sbat_secr",
+                            readOnly: true,
+                            operator: false,
+                            expiresTime: "2027-01-10T00:00:00.000Z",
+                        },
+                    },
+                },
+            }),
+        })
+
+        const exitCode = await run([
+            "app",
+            "token",
+            "create",
+            "--project",
+            "prj_1",
+            "--name",
+            "nightly",
+            "--days",
+            "30",
+            "--read-only",
+        ])
+
+        expect(exitCode).toBe(0)
+        expect(stdoutLines.join("\n")).toContain("sbat_secret")
+        const [appUrl, appInit] = fetchMock.mock.calls[1]!
+        expect(appUrl).toBe("https://myapp-dev.example.app/graphql")
+        expect(appInit.headers.authorization).toBe("bearer eyJ.mock.token")
+        const appBody = JSON.parse(appInit.body)
+        expect(appBody.query).toContain("createAccessToken")
+        expect(appBody.variables.input).toEqual({ name: "nightly", expiresInDays: 30, readOnly: true, operator: false })
+    })
+
+    it("app token create refuses an out-of-range --days before touching the network", async () => {
+        const exitCode = await run(["app", "token", "create", "--project", "prj_1", "--name", "x", "--days", "400"])
+        expect(exitCode).not.toBe(0)
+        expect(fetchMock).not.toHaveBeenCalled()
+    })
+
+    it("app token revoke reports the app's refusal", async () => {
+        mockGraphqlResponse({
+            mintDevAppSession: {
+                accessToken: "eyJ.mock.token",
+                tokenType: "bearer",
+                expiresInSeconds: 900,
+                email: "test-user@myapp-dev.dev.spaceboy.test",
+                graphqlUrl: "https://myapp-dev.example.app/graphql",
+                environmentId: "env_dev",
+            },
+        })
+        fetchMock.mockResolvedValueOnce({
+            ok: true,
+            status: 200,
+            json: async () => ({ errors: [{ message: "No such access token.", extensions: { code: "NOT_FOUND" } }] }),
+        })
+
+        const exitCode = await run(["app", "token", "revoke", "aatk_missing", "--project", "prj_1"])
+
+        expect(exitCode).not.toBe(0)
+        const appBody = JSON.parse(fetchMock.mock.calls[1]![1].body)
+        expect(appBody.variables.input).toEqual({ objectId: "aatk_missing" })
+    })
+
+    it("app token create explains a step-up refusal for the kept sign-in", async () => {
+        writeFileSync(
+            join(configDir, "app-sessions.json"),
+            JSON.stringify({
+                prj_1: {
+                    projectId: "prj_1",
+                    environmentId: "env_dev",
+                    email: "me@example.com",
+                    accessToken: "eyJ.kept",
+                    tokenType: "bearer",
+                    refreshToken: "r",
+                    expiresAt: Date.now() + 3_600_000,
+                    graphqlUrl: "https://myapp-dev.example.app/graphql",
+                    authUrl: "https://myapp-dev.example.app/auth",
+                },
+            }),
+        )
+        fetchMock.mockResolvedValueOnce({
+            ok: true,
+            status: 200,
+            json: async () => ({
+                errors: [{ message: "Sign in again to create this token.", extensions: { code: "FAILED_PRECONDITION" } }],
+            }),
+        })
+
+        const exitCode = await run(["app", "token", "create", "--project", "prj_1", "--name", "rw"])
+
+        expect(exitCode).not.toBe(0)
+        expect(stderrLines.join("\n")).toContain("spaceboy app signin --project prj_1 --email me@example.com --send-code")
     })
 
     it("app request refuses production before touching the network", async () => {

@@ -67,3 +67,31 @@ export async function resolveEnvironment(options: {
     }
     return environment
 }
+
+/**
+ * `--org <name|id>`: an alias for the account selector (`SPACEBOY_ACCOUNT`),
+ * for this one command only. Takes an organization id, or its name or slug
+ * (case-insensitive) among the organizations you belong to. Everything the
+ * command does afterwards, including the calls `start` makes, runs in it.
+ */
+export async function applyOrgOption(ref: string | undefined): Promise<void> {
+    if (ref === undefined || ref.trim() === "") {
+        return
+    }
+    const wanted = ref.trim()
+    const accounts = (await graphqlRequest<CurrentUserData>(currentUserQuery)).currentUser.accounts
+    const lower = wanted.toLowerCase()
+    const matches = accounts.some((account) => account.id === wanted)
+        ? accounts.filter((account) => account.id === wanted)
+        : accounts.filter((account) => account.name.toLowerCase() === lower || account.slug?.toLowerCase() === lower)
+    if (matches.length !== 1) {
+        const listing = accounts.map((account) => `${account.name} (${account.id})`).join(", ")
+        throw new CliError(
+            matches.length === 0
+                ? `No organization "${wanted}" among yours. Yours: ${listing || "none"}.`
+                : `More than one organization is named "${wanted}"; pass its id: ${matches.map((account) => account.id).join(", ")}.`,
+            EXIT_USAGE,
+        )
+    }
+    process.env["SPACEBOY_ACCOUNT"] = matches[0]!.id
+}

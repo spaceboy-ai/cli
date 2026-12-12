@@ -402,6 +402,15 @@ describe("secrets and logs commands", () => {
         expect(stdoutLines.join("")).toMatch(/PARTNER_KEY\s+differ/)
     })
 
+    it("environments list warns on stderr when an address cannot be read", async () => {
+        mockGraphql(currentUser)
+        mockGraphql({ projectEnvironments: [{ id: "env_prod", name: "Production", target: "PRODUCTION", isDefault: true, isMine: false, url: "https://acme.example.test", status: "READY" }] })
+        mockGraphql(null, [{ message: "Not allowed" }])
+        expect(await run(["--json", "environments", "--project", "prj_1"])).toBe(0)
+        expect(JSON.parse(stdoutLines.join(""))[0]).toMatchObject({ graphqlUrl: null, authUrl: null })
+        expect(stderrLines.join("")).toContain("Could not read the GraphQL address of Production (env_prod)")
+    })
+
     it("environments list prints id, name, target, URL and status", async () => {
         mockGraphql(currentUser)
         mockGraphql({
@@ -410,12 +419,28 @@ describe("secrets and logs commands", () => {
                 { id: "env_dev", name: "Development (a)", target: "DEVELOPMENT", isDefault: false, isMine: true, url: null, status: "NOT_DEPLOYED" },
             ],
         })
+        mockGraphql({ environmentInfrastructure: { id: "i1", environmentId: "env_prod", status: "READY", deploySlug: "acme", hostingUrl: "https://acme.example.test", graphqlUrl: "https://fn.example.test/acme__graphql__request__api", failureReason: null } })
+        mockGraphql({ environmentInfrastructure: null })
 
         expect(await run(["environments", "list", "--project", "prj_1"])).toBe(0)
         expect(requestBody(1).variables.input).toEqual({ accountId: "acct_1", projectId: "prj_1" })
         const output = stdoutLines.join("")
         expect(output).toMatch(/env_prod\s+Production\s+production\s+https:\/\/acme.example.test\s+READY/)
         expect(output).toMatch(/env_dev\s+Development \(a\) \(yours\)\s+development\s+-\s+NOT_DEPLOYED/)
+        expect(output).toContain("GraphQL: https://fn.example.test/acme__graphql__request__api")
+        expect(output).toContain("Auth:    https://fn.example.test/acme__auth__request__api")
+        expect(output).toContain("GraphQL: - (no backend deployed yet)")
+
+        stdoutLines.length = 0
+        mockGraphql(currentUser)
+        mockGraphql({ projectEnvironments: [{ id: "env_prod", name: "Production", target: "PRODUCTION", isDefault: true, isMine: false, url: "https://acme.example.test", status: "READY" }] })
+        mockGraphql({ environmentInfrastructure: { id: "i1", environmentId: "env_prod", status: "READY", deploySlug: "acme", hostingUrl: "https://acme.example.test", graphqlUrl: "https://fn.example.test/acme__graphql__request__api", failureReason: null } })
+        expect(await run(["--json", "environments", "--project", "prj_1"])).toBe(0)
+        expect(JSON.parse(stdoutLines.join(""))[0]).toMatchObject({
+            siteUrl: "https://acme.example.test",
+            graphqlUrl: "https://fn.example.test/acme__graphql__request__api",
+            authUrl: "https://fn.example.test/acme__auth__request__api",
+        })
 
         stdoutLines.length = 0
         mockGraphql(currentUser)

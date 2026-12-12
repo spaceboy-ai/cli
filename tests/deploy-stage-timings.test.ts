@@ -108,6 +108,20 @@ describe("deploy step timings", () => {
         expect(formatDeployStepTimings(withSteps)).toEqual(["  CLONING: launch:machine-start 41.2s, clone 2.1s, sandbox:chown 63.0s"])
     })
 
+    it("says how the deploy machine was obtained: launch: pooled or launch: cold, never as a timing", () => {
+        const marked = (marker: string): GqlDeploy => ({
+            ...withSteps,
+            stageHistory: withSteps.stageHistory!.map((event) =>
+                event.stage === "CLONING" ? { ...event, steps: [...event.steps!, { name: marker, ms: 0 }] } : event,
+            ),
+        })
+        expect(formatDeployStepTimings(marked("launch:pooled"))).toEqual([
+            "  CLONING: launch:machine-start 41.2s, clone 2.1s, sandbox:chown 63.0s",
+            "  launch: pooled",
+        ])
+        expect(formatDeployStepTimings(marked("launch:cold")).at(-1)).toBe("  launch: cold")
+    })
+
     it("no steps: no lines, and the stage times line is unchanged", () => {
         expect(formatDeployStepTimings(slowDeploy)).toEqual([])
         expect(formatDeployStageTimings(withSteps)).toBe(formatDeployStageTimings(slowDeploy))

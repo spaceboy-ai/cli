@@ -6,6 +6,8 @@ import { CliError, EXIT_PAYMENT_TIMEOUT, EXIT_USAGE } from "../errors.js"
 import {
     CreateBillingPortalSessionData,
     createBillingPortalSessionMutation,
+    EnvironmentInfrastructureData,
+    environmentInfrastructureQuery,
     EnvironmentKeepWarmData,
     environmentKeepWarmQuery,
     GqlEnvironmentKeepWarm,
@@ -19,6 +21,7 @@ import { printDiagnostic, printJson, printJsonLine, printLine, printSuccess, pri
 import { requireProjectId } from "../projectLink.js"
 import { resolveAccount } from "../resolve.js"
 import { parseConfirmCharge } from "./billing.js"
+import { authUrlOf } from "./deploy.js"
 
 /**
  * `spaceboy environments list`: the ids every `--environment` flag takes,
@@ -38,7 +41,7 @@ export function registerEnvironmentsCommands(program: Command): void {
         .action(async (options: { project?: string }) => {
             const projectId = requireProjectId(options.project)
             const json = program.opts<{ json?: boolean }>().json === true
-            const list = await listProjectEnvironments(projectId)
+            const list = await withEndpoints(await listProjectEnvironments(projectId))
             if (json) {
                 printJson(list)
                 return
@@ -59,6 +62,12 @@ export function registerEnvironmentsCommands(program: Command): void {
                     environment.status,
                 ]),
             )
+            for (const environment of list) {
+                printLine("")
+                printLine(`${environment.name} (${environment.id})`)
+                printLine(`  GraphQL: ${environment.graphqlUrl ?? "- (no backend deployed yet)"}`)
+                printLine(`  Auth:    ${environment.authUrl ?? "-"}`)
+            }
         })
 
     environments
@@ -245,6 +254,38 @@ function printKeepWarm(status: GqlEnvironmentKeepWarm, json: boolean, afterWait 
     if (status.nextCommand) {
         printSuccess(`Next: ${status.nextCommand}`)
     }
+}
+
+export interface EnvironmentWithEndpoints extends GqlProjectEnvironmentSummary {
+    /** The environment's web address (the same as `url`). */
+    siteUrl: string | null
+    /** The GraphQL API a native or other client calls; null until the environment has deployed backend functions. */
+    graphqlUrl: string | null
+    /** The built-in sign-in service (/otp, /verify, /token ...) beside the API. */
+    authUrl: string | null
+}
+
+/** Adds each environment's API and sign-in addresses (a best-effort read: a failure leaves them null). */
+async function withEndpoints(list: GqlProjectEnvironmentSummary[]): Promise<EnvironmentWithEndpoints[]> {
+    return Promise.all(
+        list.map(async (environment) => {
+            let graphqlUrl: string | null = null
+            try {
+                graphqlUrl =
+                    (
+                        await graphqlRequest<EnvironmentInfrastructureData>(environmentInfrastructureQuery, {
+                            input: { environmentId: environment.id },
+                        })
+                    ).environmentInfrastructure?.graphqlUrl ?? null
+            } catch (error) {
+                // Older API or a role that may not read it: the list still prints, but say why the addresses are null.
+                printDiagnostic(
+                    `Could not read the GraphQL address of ${environment.name} (${environment.id}): ${error instanceof Error ? error.message : String(error)}`,
+                )
+            }
+            return { ...environment, siteUrl: environment.url, graphqlUrl, authUrl: authUrlOf(graphqlUrl) }
+        }),
+    )
 }
 
 export async function listProjectEnvironments(projectId: string): Promise<GqlProjectEnvironmentSummary[]> {
