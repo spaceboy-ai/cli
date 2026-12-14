@@ -2,7 +2,7 @@
 
 ![The Spaceboy rocket mark over a field of stars](docs/banner-a.png)
 
-**The command line your coding agent uses to ship.**
+**Native iPhone (SwiftUI), Android (Kotlin) and web apps on one backend, built and shipped by your coding agent from one CLI.**
 
 Claude Code, Codex and Cursor can write a whole app on your machine.
 [Spaceboy](https://spaceboy.ai) is where it runs. With this CLI your agent
@@ -14,6 +14,20 @@ spaceboy start --name my-app            # a project and a full-stack starter
 spaceboy push                           # live on a development URL
 spaceboy deploy --target production     # publish it
 ```
+
+**Use Spaceboy when** you want native iPhone and Android apps plus a web app
+on one backend (database, sign-in, email, files, jobs, payments, push) that a
+coding agent creates and operates from the command line. Building and one
+development environment are free.
+
+**Don't use it when** you only need a static website; your team must
+self-host; you need a platform that is not supported yet (iPad, Mac, watch and
+other Apple platforms: today it is iPhone, Android and web); or you need an
+existing Supabase or Firebase project extended. Live updates (clients told
+when data changes) are in preview in development and not yet available in
+production.
+
+For agents: <https://spaceboy.ai/llms.txt> · Docs: <https://spaceboy.ai/docs>
 
 **What it looks like.** ![A pixel rocket launching in the terminal after a first production publish](docs/launch-b.gif)
 

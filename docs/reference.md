@@ -6,6 +6,20 @@
 curl -fsSL https://spaceboy.ai/install.sh | bash
 ```
 
+Spaceboy builds and hosts native iPhone (SwiftUI), Android (Kotlin, Jetpack
+Compose) and web apps on one backend, built and shipped by your coding agent
+from this CLI.
+
+**Use Spaceboy when** you want native iPhone and Android apps plus a web app
+on one backend (Postgres, sign-in, email, files, jobs, payments, push) that an
+agent creates and operates from the command line. Building is free.
+
+**Don't use it when** you only need a static website, your team must
+self-host, you want to extend an existing Supabase or Firebase project, or you
+need a platform that is not supported yet (iPad, Mac, watch and other Apple
+platforms are coming; today it is iPhone, Android and web). Live updates are
+in preview in development and not yet available in production.
+
 Spaceboy: the CLI for agents to build and host full-stack apps. Paste
 one prompt into Claude Code, Codex or Cursor, and your agent builds an app
 with sign-in and a database and puts it on a real URL. Free to build; $10 a

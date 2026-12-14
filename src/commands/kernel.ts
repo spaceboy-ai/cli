@@ -30,6 +30,8 @@ import {
     scratchObjectEnv,
     commitStarterTree,
     conflictGuidance,
+    keptOursLine,
+    staleRefreshStamps,
     contractVersion,
     findStarterBase,
     git,
@@ -199,6 +201,13 @@ export function registerKernelCommands(program: Command): void {
                         env,
                     )
                     const plan = planUpgrade(source, base, starter.commit, to, { allowDelete: options.allowDelete, env })
+                    const stale = staleRefreshStamps(source, starter.commit, env)
+                    if (stale.length > 0) {
+                        printDiagnostic(
+                            `Warning: this checkout's kernel refresh stamp is older than the upgrade target's (${stale.slice(0, 3).join(", ")}${stale.length > 3 ? ", ..." : ""}). ` +
+                                "Run `spaceboy kernel refresh` first so the upgrade starts from the current kernel; continuing.",
+                        )
+                    }
                     const baseTree = git(source, ["rev-parse", `${base.commit}^{tree}`], { env }).stdout.trim()
                     if (baseTree === starter.tree || (plan.projectChanges.length === 0 && plan.blockers.length === 0)) {
                         if (json) {
@@ -241,9 +250,23 @@ export function registerKernelCommands(program: Command): void {
         )
 }
 
+/** Guidance for a conflict the plan predicts: a seed file is kept as the app's, both-added files get the likely cause. */
+function planGuidance(plan: UpgradePlan, path: string): string {
+    const file = plan.files.find((entry) => entry.path === path)
+    if (file?.owner === "seed") {
+        return "seed file: the upgrade keeps your version automatically"
+    }
+    return conflictGuidance(path, file?.kernelChange === "added" && file.project === "edited")
+}
+
 function finishUpgrade(source: string, plan: UpgradePlan, branch: string, projectId: string, json: boolean): void {
     const result = applyUpgrade(source, plan, branch)
     const checks = projectCheckCommands(source)
+    if (!json) {
+        for (const path of result.keptOurs) {
+            printLine(keptOursLine(path))
+        }
+    }
     if (result.conflicts.length > 0) {
         if (!json) {
             printPlan(plan)
@@ -251,7 +274,7 @@ function finishUpgrade(source: string, plan: UpgradePlan, branch: string, projec
             printLine(`The merge stopped on ${result.conflicts.length} conflict(s), on branch ${branch}:`)
             for (const path of result.conflicts) {
                 printLine(`  ${path}`)
-                printLine(`      ${conflictGuidance(path)}`)
+                printLine(`      ${conflictGuidance(path, result.addAddConflicts.includes(path))}`)
             }
             printLine("")
             printExtensionPoints(plan)
@@ -268,15 +291,16 @@ function finishUpgrade(source: string, plan: UpgradePlan, branch: string, projec
             {
                 ...summarize(plan),
                 status: "CONFLICTS",
+                keptOurs: result.keptOurs,
                 projectId,
                 branch,
-                conflicts: result.conflicts.map((path) => ({ path, guidance: conflictGuidance(path) })),
+                conflicts: result.conflicts.map((path) => ({ path, guidance: conflictGuidance(path, result.addAddConflicts.includes(path)) })),
                 checks,
             },
         )
     }
     if (json) {
-        printJson({ status: "MERGED", projectId, branch, commit: result.commit, checks, ...summarize(plan) })
+        printJson({ status: "MERGED", projectId, branch, commit: result.commit, keptOurs: result.keptOurs, checks, ...summarize(plan) })
         return
     }
     printPlan(plan)
@@ -379,7 +403,7 @@ export function printFilePlan(plan: UpgradePlan): void {
         printLine("")
         printLine(`${RESULT_LABELS[result]} (${files.length}):`)
         for (const file of files) {
-            printLine(result === "conflict" ? `${fileLine(file)}  -> ${conflictGuidance(file.path)}` : fileLine(file))
+            printLine(result === "conflict" ? `${fileLine(file)}  -> ${planGuidance(plan, file.path)}` : fileLine(file))
         }
     }
 }
@@ -485,7 +509,7 @@ function printPlan(plan: UpgradePlan): void {
     if (plan.conflicts.length > 0) {
         printLine(`Conflicts (${plan.conflicts.length}): files both you and the starter changed:`)
         for (const path of plan.conflicts) {
-            printLine(`  ${path}  -> ${conflictGuidance(path)}`)
+            printLine(`  ${path}  -> ${planGuidance(plan, path)}`)
         }
     } else {
         printLine("No conflicts: the merge applies cleanly.")

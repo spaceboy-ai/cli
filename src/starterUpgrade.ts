@@ -598,7 +598,12 @@ export interface UpgradeResult {
     branch: string
     /** The merge commit; null when the merge stopped on conflicts. */
     commit: string | null
+    /** Conflicts left for the owner (seed files are already resolved to the app's copy). */
     conflicts: string[]
+    /** Of `conflicts`, the ones both sides added (no common version). */
+    addAddConflicts: string[]
+    /** Seed files resolved automatically to the app's version. */
+    keptOurs: string[]
     /** The branch the checkout was on before (to go back to). */
     previousBranch: string | null
 }
@@ -649,13 +654,76 @@ export function applyUpgrade(repo: string, plan: UpgradePlan, branch: string): U
         { allowFailure: true },
     )
     if (merged.status === 0) {
-        return { branch, commit: git(repo, ["rev-parse", "HEAD"]).stdout.trim(), conflicts: [], previousBranch }
+        return { branch, commit: git(repo, ["rev-parse", "HEAD"]).stdout.trim(), conflicts: [], addAddConflicts: [], keptOurs: [], previousBranch }
     }
-    const conflicts = git(repo, ["diff", "--name-only", "--diff-filter=U"]).stdout.split("\n").filter((line) => line.trim() !== "")
-    if (conflicts.length === 0) {
+    const conflicted = unmergedPaths(repo)
+    if (conflicted.length === 0) {
         throw new CliError(`git merge failed: ${(merged.stderr || merged.stdout).trim()}`, EXIT_FAILURE)
     }
-    return { branch, commit: null, conflicts, previousBranch }
+    // Seed files are written once and then owned by the app; a conflict on
+    // one (the app edited a copy the kernel delivered after the base) is
+    // always the app's to win.
+    const seeds = seedFilesAt(repo, plan.starterCommit)
+    const keptOurs: string[] = []
+    for (const path of conflicted.filter((entry) => seeds.has(entry))) {
+        if (
+            git(repo, ["checkout", "--ours", "--", path], { allowFailure: true }).status === 0 &&
+            git(repo, ["add", "--", path], { allowFailure: true }).status === 0
+        ) {
+            keptOurs.push(path)
+        }
+    }
+    const remaining = unmergedPaths(repo)
+    if (remaining.length === 0) {
+        git(repo, [...identityArgs(repo), "commit", "--no-edit", "--no-verify"])
+        return { branch, commit: git(repo, ["rev-parse", "HEAD"]).stdout.trim(), conflicts: [], addAddConflicts: [], keptOurs, previousBranch }
+    }
+    return { branch, commit: null, conflicts: remaining, addAddConflicts: addAddPaths(repo), keptOurs, previousBranch }
+}
+
+function unmergedPaths(repo: string): string[] {
+    return git(repo, ["diff", "--name-only", "--diff-filter=U"]).stdout.split("\n").filter((line) => line.trim() !== "")
+}
+
+/** Unmerged paths with no common ancestor version (stage 1) but both sides present (stages 2 and 3). */
+function addAddPaths(repo: string): string[] {
+    const stages = new Map<string, Set<string>>()
+    for (const line of git(repo, ["ls-files", "-u", "-z"]).stdout.split("\0")) {
+        const tab = line.indexOf("\t")
+        if (tab < 0) {
+            continue
+        }
+        const stage = line.slice(0, tab).split(" ")[2] ?? ""
+        const path = line.slice(tab + 1)
+        stages.set(path, (stages.get(path) ?? new Set()).add(stage))
+    }
+    return [...stages].filter(([, set]) => !set.has("1") && set.has("2") && set.has("3")).map(([path]) => path)
+}
+
+/** One line per seed file the upgrade resolved to the app's version. */
+export function keptOursLine(path: string): string {
+    return `Kept your version of ${path} (a seed file the kernel delivered after your base; the app owns it).`
+}
+
+/**
+ * Kernel refresh stamps (`<surface>/.kernel-refresh-ref`) the target starter
+ * carries that this checkout lacks or holds with other contents: the
+ * checkout's kernel is older than the upgrade target's.
+ */
+export function staleRefreshStamps(repo: string, starterCommit: string, env?: NodeJS.ProcessEnv): string[] {
+    const stale: string[] = []
+    const paths = git(repo, ["ls-tree", "-r", "-z", "--name-only", starterCommit], { env }).stdout.split("\0")
+    for (const path of paths) {
+        if (path !== ".kernel-refresh-ref" && !path.endsWith("/.kernel-refresh-ref")) {
+            continue
+        }
+        const target = readFileAt(repo, starterCommit, path, env)?.trim()
+        const mine = readFileAt(repo, "HEAD", path, env)?.trim()
+        if (target && mine !== target) {
+            stale.push(path)
+        }
+    }
+    return stale
 }
 
 function describeIdentity(identity: StarterIdentity): string {
@@ -683,7 +751,7 @@ export function upgradeMessage(plan: UpgradePlan): string {
 }
 
 /** What to do with one conflicted file, by where it sits in a project. */
-export function conflictGuidance(path: string): string {
+export function conflictGuidance(path: string, addAdd = false): string {
     const takeStarter = `take the starter's version: git checkout --theirs -- ${path}`
     if (path === "package-lock.json" || path.endsWith("/package-lock.json")) {
         return `${takeStarter}; then npm install (re-adds your dependencies) and git add ${path}`
@@ -712,6 +780,14 @@ export function conflictGuidance(path: string): string {
     }
     if (/^(?:repobot\.[\w.-]+\.json|env\.manifest\.json|package\.json)$/.test(path) || path.endsWith("/package.json")) {
         return "project manifest: keep your entries and add the starter's new ones by hand, then check the JSON parses"
+    }
+    if (addAdd) {
+        return (
+            "both sides added this file, so git has no common version. Likely cause: the kernel delivered it after your starter base " +
+            "(your checkout's kernel is older than this upgrade; `spaceboy kernel refresh` first next time), or you created a file the starter now also ships. " +
+            `Keep yours if it is app code (git checkout --ours -- ${path}), take the kernel's if you never meant to own it (git checkout --theirs -- ${path}), ` +
+            `or merge by hand; then git add ${path}`
+        )
     }
     return "edit it to keep both your change and the starter's, and remove the conflict markers"
 }

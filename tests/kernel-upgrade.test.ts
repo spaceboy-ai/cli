@@ -14,6 +14,7 @@ import {
     findStarterBase,
     planUpgrade,
     projectCheckCommands,
+    staleRefreshStamps,
     starterCommitMessage,
     starterIdentityOfDir,
 } from "../src/starterUpgrade.js"
@@ -182,6 +183,63 @@ describe("starter upgrade: plan and merge", () => {
         expect(result.conflicts).toEqual(["firebase/functions/src/auth.ts"])
         expect(readFileSync(join(repo, "firebase/functions/src/auth.ts"), "utf8")).toContain("<<<<<<<")
         expect(sh(repo, ["show", "main:firebase/functions/src/auth.ts"])).toContain("invoicer rules")
+    })
+
+    it("resolves an add/add conflict on a listed seed file to the app's copy and commits", () => {
+        const repo = makeProject()
+        // The app adds the file itself (the kernel delivered it after the base).
+        writeTree(repo, { "Services/Live/LiveTopics.ts": "export const topics = ['app']\n" })
+        sh(repo, ["add", "-A"])
+        sh(repo, ["commit", "--quiet", "-m", "app edits seed"])
+        const base = findStarterBase(repo)
+        const files = {
+            ...newStarter(),
+            "Services/Live/LiveTopics.ts": "export const topics = ['kernel']\n",
+            "scripts/kernel-seed-files.json": JSON.stringify({ files: { "Services/Live/LiveTopics.ts": {} } }),
+        }
+        const to = starterIdentityOfDir(starterDir(files))
+        const starter = commitStarterTree(repo, join(scratch, "starter"), base.commit, starterCommitMessage("prj_new", to, "main"))
+        const plan = planUpgrade(repo, base, starter.commit, to)
+        expect(plan.conflicts).toEqual(["Services/Live/LiveTopics.ts"])
+
+        const result = applyUpgrade(repo, plan, "spaceboy/starter-upgrade-v9")
+
+        expect(result.keptOurs).toEqual(["Services/Live/LiveTopics.ts"])
+        expect(result.conflicts).toEqual([])
+        expect(result.commit).not.toBeNull()
+        expect(readFileSync(join(repo, "Services/Live/LiveTopics.ts"), "utf8")).toBe("export const topics = ['app']\n")
+        expect(readFileSync(join(repo, "web/design-system/button.ts"), "utf8")).toContain("radius = 6")
+    })
+
+    it("leaves an unlisted add/add conflict to the owner, with guidance naming the likely cause", () => {
+        const repo = makeProject()
+        writeTree(repo, { "Services/Other.ts": "app\n" })
+        sh(repo, ["add", "-A"])
+        sh(repo, ["commit", "--quiet", "-m", "app adds file"])
+        const base = findStarterBase(repo)
+        const to = starterIdentityOfDir(starterDir({ ...newStarter(), "Services/Other.ts": "kernel\n" }))
+        const starter = commitStarterTree(repo, join(scratch, "starter"), base.commit, starterCommitMessage("prj_new", to, "main"))
+        const result = applyUpgrade(repo, planUpgrade(repo, base, starter.commit, to), "spaceboy/starter-upgrade-v9")
+
+        expect(result.keptOurs).toEqual([])
+        expect(result.conflicts).toEqual(["Services/Other.ts"])
+        expect(result.addAddConflicts).toEqual(["Services/Other.ts"])
+        expect(conflictGuidance("Services/Other.ts", true)).toMatch(/both sides added.*kernel refresh/)
+    })
+
+    it("flags a checkout whose kernel refresh stamp differs from the target's", () => {
+        const repo = makeProject()
+        writeTree(repo, { "web/.kernel-refresh-ref": "aaa\n" })
+        sh(repo, ["add", "-A"])
+        sh(repo, ["commit", "--quiet", "-m", "stamp"])
+        const base = findStarterBase(repo)
+        const stamped = (ref: string) => starterIdentityOfDir(starterDir({ ...newStarter(), "web/.kernel-refresh-ref": `${ref}\n` }, `s-${ref}`))
+        const send = (ref: string) => {
+            const to = stamped(ref)
+            return commitStarterTree(repo, join(scratch, `s-${ref}`), base.commit, starterCommitMessage("prj_new", to, "main"))
+        }
+        expect(staleRefreshStamps(repo, send("bbb").commit)).toEqual(["web/.kernel-refresh-ref"])
+        expect(staleRefreshStamps(repo, send("aaa").commit)).toEqual([])
     })
 
     it("refuses uncommitted changes to tracked files; untracked files are checked by the plan instead", () => {

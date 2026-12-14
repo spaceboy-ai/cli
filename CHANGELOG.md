@@ -1,6 +1,12 @@
 # Changelog
 
-## 0.11.1 (2026-12-11)
+## 0.11.2 (2026-12-14)
+
+Changed
+
+- Package metadata for agents.
+
+## 0.11.1 (unreleased)
 
 Fixed
 
