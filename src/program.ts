@@ -29,6 +29,7 @@ import { registerOrgsCommands } from "./commands/orgs.js"
 import { registerPlanCommands } from "./commands/plan.js"
 import { registerPlatformsCommands } from "./commands/platforms.js"
 import { registerPreviewCommands } from "./commands/preview.js"
+import { registerUrlCommand } from "./commands/url.js"
 import { registerProjectsCommands } from "./commands/projects.js"
 import { registerPushCommands } from "./commands/push.js"
 import { registerRunsCommands } from "./commands/runs.js"
@@ -93,6 +94,7 @@ export function buildProgram(): Command {
     registerKernelCommands(program)
     registerRunsCommands(program)
     registerPreviewCommands(program)
+    registerUrlCommand(program)
     registerAppCommands(program)
     registerAdminCommands(program)
     registerOperatorCommands(program)

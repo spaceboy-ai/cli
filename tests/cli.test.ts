@@ -1512,6 +1512,12 @@ describe("spaceboy CLI", () => {
         expect(output.message.status).toBe("COMPLETE")
         expect(output.message.text).toContain("todo app")
         expect(output.actions).toEqual([])
+        // The CLI never stops the session: a headless session sleeps itself
+        // 2 minutes after its work goes quiet (the runtime's headless tail).
+        const queries = fetchMock.mock.calls.map(
+            (call) => (JSON.parse(call[1].body) as { query: string }).query,
+        )
+        expect(queries.some((query) => query.includes("userDidStopVibeSession"))).toBe(false)
     })
 
     it("agent message --track mirrors the run as a CLI-origin tracked task", async () => {

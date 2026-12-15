@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.11.4 (2026-12-15)
+
+Added
+
+- `url <function|/page> [--env development|production|<id>]` prints the
+  exact public URL of a deployed endpoint (`snapshots` or the full export
+  name `snapshots__request__api`) or a page on the app's site (`/snapshots`).
+  `--json` gives `environmentId`, `kind`, `target` and `url`. Use it instead
+  of deriving URLs by hand.
+
+Changed
+
+- `start` points to the one-page build guide
+  (`/docs/agents/build-a-full-stack-app.md`) first, names `spaceboy url`, and
+  prints a shorter next-steps list; the quickstart stays as the reference.
+- Deploy notices that report a fact rather than a problem (for example
+  `DEV_SIGNIN_SCOPES_GRANTED`) print as `NOTE` with a `Change:` line instead
+  of `WARNING`/`Fix:`.
+- `deploys` describes the `dev-service` pipeline (a development environment
+  served from its own service, no functions build).
+- `signin` lists `public_repo` among the GitHub scopes development grants
+  without a payment method.
+
 ## 0.11.3 (2026-12-15)
 
 Added

@@ -37,6 +37,11 @@ export function quickstartUrl(): string {
     return `${dashboardUrl()}/docs/agents/quickstart.md`
 }
 
+/** The one-page build guide (table, job, endpoint, page, sign-in), linked first from llms.txt. */
+export function buildGuideUrl(): string {
+    return `${dashboardUrl()}/docs/agents/build-a-full-stack-app.md`
+}
+
 /**
  * `spaceboy start`: from installed to ready in one command. Logs in when
  * needed, creates an organization when there is none, creates a project
@@ -303,8 +308,8 @@ function finish(
     const fallback = platformsOutcome?.fallback ?? []
     const next =
         (fallback.length > 0 ? `First turn the phone apps on: ${fallback.join(" && ")}. ` : "") +
-        `Read AGENTS.md in ${dir}, build your app there, commit (git add -A && git commit -m "..."), ` +
-        `then run \`spaceboy push\` to check it, deploy it and get its URL. Guide: ${quickstartUrl()}`
+        `Read the build guide ${buildGuideUrl()} (one page), build your app in ${dir}, commit (git add -A && git commit -m "..."), ` +
+        `then run \`spaceboy push\` to check it, deploy it and get its URL. A deployed endpoint's exact URL: \`spaceboy url <function>\`. Reference: ${quickstartUrl()}`
     if (json) {
         const phoneApps = (platformsOutcome?.platforms ?? []).some((platform) => platform !== "WEB")
             ? ["Phone apps: build ios/ in Xcode and android/ in Android Studio on this machine (docs/ios-app.md, docs/android-app.md)."]
@@ -323,11 +328,12 @@ function finish(
     for (const command of fallback) {
         printLine(`  ${command}`)
     }
-    printLine("  Read AGENTS.md: where the data model, migrations, services, API and pages go.")
-    printLine("  Build your app there, then commit: git add -A && git commit -m \"...\"")
+    printLine("  git add -A && git commit -m \"...\"   # after you build the app")
     printLine("  spaceboy push        # checks it, deploys it to development, prints the URL")
+    printLine("  spaceboy url <function>   # the exact public URL of a deployed endpoint")
     printLine("")
-    printLine(`Guide: ${quickstartUrl()}`)
+    printLine(`Build guide (read this first, one page): ${buildGuideUrl()}`)
+    printLine(`Reference: ${quickstartUrl()}`)
 }
 
 /** The command to run again, repeating the flags given. */

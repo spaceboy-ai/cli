@@ -843,11 +843,18 @@ export async function deployNotices(deployId: string): Promise<GqlDeployNotice[]
     }
 }
 
-/** Prints each notice loudly on stderr: code and what is wrong, the exact fix, the doc. */
+/** Notices that report a fact rather than a problem (server: DevSigninBroker.ts). */
+const informationalNoticeCodes = new Set(["DEV_SIGNIN_SCOPES_GRANTED"])
+
+/**
+ * Prints each notice on stderr: code and what is wrong, the exact fix, the
+ * doc. Informational notices print as a NOTE with how to change it.
+ */
 export function printDeployNotices(notices: GqlDeployNotice[]): void {
     for (const notice of notices) {
-        printDiagnostic(`WARNING ${notice.code}: ${notice.message}`)
-        printDiagnostic(`  Fix:  ${notice.nextCommand}`)
+        const informational = informationalNoticeCodes.has(notice.code)
+        printDiagnostic(`${informational ? "NOTE" : "WARNING"} ${notice.code}: ${notice.message}`)
+        printDiagnostic(`  ${informational ? "Change:" : "Fix: "} ${notice.nextCommand}`)
         printDiagnostic(`  Docs: ${notice.url}`)
     }
 }
@@ -1062,6 +1069,8 @@ export function describePipeline(pipeline: string | null | undefined): string | 
             return "Backend: code unchanged; the new settings and secrets were applied to the running functions without a rebuild."
         case "no-backend-change":
             return "Backend: unchanged; every function already serves this code and these settings."
+        case "dev-service":
+            return "Backend: the new code serves from this development environment's one service (no functions build)."
         default:
             return undefined
     }

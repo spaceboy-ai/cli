@@ -206,6 +206,8 @@ describe("spaceboy start", () => {
         expect(sent.some((query) => query.includes("environmentDeployById"))).toBe(false)
         expect(stderrLines.join("")).toContain("Deploying the untouched starter to development in the background (deploy edp_starter)")
         expect(stdoutLines.join("")).toContain("spaceboy push")
+        expect(stdoutLines.join("")).toContain("/docs/agents/build-a-full-stack-app.md")
+        expect(stdoutLines.join("")).toContain("spaceboy url <function>")
     })
 
     it("--json carries the starter deploy; a server that does not do it (null) or does not know the mutation changes nothing", async () => {

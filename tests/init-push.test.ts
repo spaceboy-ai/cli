@@ -652,6 +652,24 @@ describe("init, push, projects delete", () => {
         expect(printed).toContain("Docs: https://spaceboy.ai/docs/agents/sign-in-and-users#sign-in-email")
     })
 
+    it("deploy prints the development sign-in scopes as a note, not a warning", async () => {
+        const notice = {
+            code: "DEV_SIGNIN_SCOPES_GRANTED",
+            message: "Development GitHub sign-in uses Spaceboy's shared client and requests: read:user, user:email, public_repo.",
+            nextCommand: 'Edit "authScopes": {"github": [...]} in repobot.deploy.json, then deploy again',
+            url: "https://spaceboy.ai/docs/agents/sign-in-and-users#github-and-google-sign-in",
+        }
+        mockGraphql({ userDidRequestEnvironmentDeploy: { ...succeededDeploy, status: "QUEUED" } })
+        mockGraphql({ environmentDeployById: succeededDeploy })
+        mockGraphql(infrastructure)
+        mockGraphql({ environmentDeployById: { id: succeededDeploy.id, notices: [notice] } })
+        expect(await run(["deploy", "--project", "prj_1"])).toBe(0)
+        const printed = stderrLines.join("\n")
+        expect(printed).toContain("NOTE DEV_SIGNIN_SCOPES_GRANTED: Development GitHub sign-in uses Spaceboy's shared client and requests: read:user, user:email, public_repo.")
+        expect(printed).toContain('Change: Edit "authScopes"')
+        expect(printed).not.toContain("WARNING DEV_SIGNIN_SCOPES_GRANTED")
+    })
+
     it("deploy against an API without notices still succeeds and prints none", async () => {
         mockGraphql({ userDidRequestEnvironmentDeploy: { ...succeededDeploy, status: "QUEUED" } })
         mockGraphql({ environmentDeployById: succeededDeploy })

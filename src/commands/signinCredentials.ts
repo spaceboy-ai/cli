@@ -48,7 +48,7 @@ interface OAuthClientMethod {
 // connect mutation). The server validates the provider either way.
 const oauthClientMethods: OAuthClientMethod[] = [
     { method: "google", provider: "GOOGLE_SIGNIN", displayName: "Google", console: "Google Cloud console -> APIs & Services -> Credentials (OAuth client ID, Web application)", developmentScopes: "openid, email, profile" },
-    { method: "github", provider: "GITHUB_SIGNIN", displayName: "GitHub", console: "GitHub Developer settings -> OAuth Apps", developmentScopes: "read:user, user:email; with a payment method on file also public_repo, repo, read:org, gist" },
+    { method: "github", provider: "GITHUB_SIGNIN", displayName: "GitHub", console: "GitHub Developer settings -> OAuth Apps", developmentScopes: "read:user, user:email, public_repo; with a payment method on file also repo, read:org, gist" },
     { method: "facebook", provider: "FACEBOOK_SIGNIN", displayName: "Facebook", console: "Meta for Developers (Facebook Login app)" },
     { method: "discord", provider: "DISCORD_SIGNIN", displayName: "Discord", console: "Discord Developer Portal -> OAuth2" },
     { method: "x", provider: "X_SIGNIN", displayName: "X", console: "X Developer Portal (OAuth 2.0 app)" },

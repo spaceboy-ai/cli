@@ -338,7 +338,7 @@ export interface GqlDeploy {
     logCommand: string | null
     backendOutcome: string | null
     backendServingCommitSha: string | null
-    /** Which path the deployer took: full, partial-backend, config-only, no-backend-change, frontend-only, client-only (absent on older servers). */
+    /** Which path the deployer took: full, partial-backend, config-only, no-backend-change, frontend-only, client-only, dev-service (absent on older servers). */
     pipeline?: string | null
     /** Why a deploy that has not started is waiting (absent on older servers). */
     holdReason?: string | null
