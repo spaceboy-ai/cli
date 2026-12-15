@@ -3,6 +3,8 @@ import { Command, Help } from "commander"
 import { renderBanner } from "./banner.js"
 import { bold } from "./style.js"
 import { registerActionsCommands } from "./commands/actions.js"
+import { registerAddCommands } from "./commands/add.js"
+import { registerAdminCommands } from "./commands/admin.js"
 import { registerAgentCommands } from "./commands/agent.js"
 import { registerAppCommands } from "./commands/app.js"
 import { registerAskCommands } from "./commands/ask.js"
@@ -13,6 +15,7 @@ import { registerCicdCommands } from "./commands/cicd.js"
 import { registerConnectionsCommands } from "./commands/connections.js"
 import { registerRepoCommands, registerStorageCommands } from "./commands/dataExport.js"
 import { registerDbCommands } from "./commands/db.js"
+import { registerJobsCommands } from "./commands/jobs.js"
 import { registerDeployCommands } from "./commands/deploy.js"
 import { registerDomainsCommands } from "./commands/domains.js"
 import { registerEnvironmentsCommands } from "./commands/environments.js"
@@ -21,6 +24,7 @@ import { registerInitCommands } from "./commands/init.js"
 import { registerKernelCommands } from "./commands/kernel.js"
 import { registerLogsCommands } from "./commands/logs.js"
 import { registerMailCommands } from "./commands/mail.js"
+import { registerOperatorCommands } from "./commands/operator.js"
 import { registerOrgsCommands } from "./commands/orgs.js"
 import { registerPlanCommands } from "./commands/plan.js"
 import { registerPlatformsCommands } from "./commands/platforms.js"
@@ -66,6 +70,8 @@ export function buildProgram(): Command {
     registerEnvironmentsCommands(program)
     registerLogsCommands(program)
     registerDbCommands(program)
+    registerJobsCommands(program)
+    registerAddCommands(program)
     registerStorageCommands(program)
     registerRepoCommands(program)
     registerCicdCommands(program)
@@ -88,6 +94,8 @@ export function buildProgram(): Command {
     registerRunsCommands(program)
     registerPreviewCommands(program)
     registerAppCommands(program)
+    registerAdminCommands(program)
+    registerOperatorCommands(program)
     hideLegacyCommands(program)
     boldHelpTitles(program.commands)
     return program

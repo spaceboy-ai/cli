@@ -7,5 +7,8 @@ export default defineConfig({
     test: {
         testTimeout: 60_000,
         hookTimeout: 60_000,
+        // Suites mock fetch call by call; the anonymous start count would
+        // take one of those mocks. tests/telemetry.test.ts turns it back on.
+        env: { SPACEBOY_TELEMETRY: "0" },
     },
 })

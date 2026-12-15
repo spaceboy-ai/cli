@@ -186,10 +186,10 @@ export function registerBillingCommands(program: Command): void {
     billing
         .command("publish")
         .description(
-            "Pay for a project only (it never deploys; `spaceboy deploy --project <id> --target production` pays AND ships in one command). Prints the one card link for a person when no card is on file (--wait waits until the payment provider confirms it; exit 6 on timeout); never charges a card on file without --confirm-charge equal to the price; ends by naming the deploy command",
+            "Pay for a project only (it never deploys; `spaceboy deploy --project <id> --target production` pays AND ships in one command). Prints the one card link for a person when no card is on file (--wait waits until the payment provider confirms it; exit 6 on timeout); never charges a card on file without --confirm-charge equal to the price AND a person approving that charge at the one link it prints (it waits); ends by naming the deploy command",
         )
         .option("--project <projectId>", "the project (default: the folder's `spaceboy init` link)")
-        .option("--confirm-charge <usd>", "the monthly price you agree to (must equal it; otherwise nothing is charged, exit 4)")
+        .option("--confirm-charge <usd>", "the monthly price you agree to (must equal it; otherwise nothing is charged, exit 4); then a person approves the charge at the one link this prints, and the command waits and carries on")
         .option("--wait", "when a card link is printed, wait until the payment provider confirms it (heartbeat every 30 s; ends paid only on confirmed coverage)")
         .option("--timeout <minutes>", "how long --wait waits", String(defaultWaitTimeoutMinutes))
         .action(async (options: { project?: string; confirmCharge?: string; wait?: boolean; timeout: string }) => {
@@ -313,7 +313,7 @@ export function registerBillingCommands(program: Command): void {
         .description("Add capacity to a published project (prorated now; needs --confirm-charge equal to the price)")
         .option("--project <projectId>", "the project (default: the folder's `spaceboy init` link)")
         .option("--count <n>", "how many to add", "1")
-        .option("--confirm-charge <usd>", "the monthly total you agree to (count x price); otherwise nothing is charged, exit 4")
+        .option("--confirm-charge <usd>", "the monthly total you agree to (count x price); otherwise nothing is charged, exit 4; then a person approves the charge at the one link this prints, and the command waits and carries on")
         .action(async (options: { project?: string; count: string; confirmCharge?: string }) => {
             const json = program.opts<{ json?: boolean }>().json === true
             const projectId = requireProjectId(options.project)
@@ -343,7 +343,7 @@ export function registerBillingCommands(program: Command): void {
             "Let a project that runs out of room get more capacity by itself, up to --max per project (each at the capacity price); off by default",
         )
         .requiredOption("--max <n>", "most capacity added automatically per project; 0 turns it off")
-        .option("--confirm-charge <usd>", "turning it on: the price of one capacity, confirmed")
+        .option("--confirm-charge <usd>", "turning it on: the price of one capacity, confirmed; then a person approves the charge at the one link this prints, and the command waits and carries on")
         .action(async (options: { max: string; confirmCharge?: string }) => {
             const json = program.opts<{ json?: boolean }>().json === true
             const max = Number(options.max)
@@ -384,7 +384,7 @@ export function registerBillingCommands(program: Command): void {
         .option("--interval <interval>", "month or year (annual is ~17% off)", "month")
         .option(
             "--confirm-charge <usd>",
-            "usage billing, card on file: confirm the monthly amount this publish adds (must equal the price; otherwise nothing is charged)",
+            "usage billing, card on file: confirm the monthly amount this publish adds (must equal the price; otherwise nothing is charged); then a person approves the charge at the one link this prints, and the command waits and carries on",
         )
         .option("--wait", "keep watching until the purchase lands")
         .option(

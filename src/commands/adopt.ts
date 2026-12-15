@@ -527,7 +527,7 @@ export interface PackedSource {
  * .tar.gz is used as-is. Plain directories are refused: walking them would
  * pick up ignored files.
  */
-export function packSource(source: string): PackedSource {
+export function packSource(source: string, options: { dirtyNote?: boolean } = {}): PackedSource {
     const sourcePath = resolve(source)
     if (!existsSync(sourcePath)) {
         throw new CliError(`--source not found: ${source}`, EXIT_USAGE)
@@ -547,9 +547,12 @@ export function packSource(source: string): PackedSource {
             EXIT_USAGE,
         )
     }
-    const dirty = execFileSync("git", ["-C", sourcePath, "status", "--porcelain", "--untracked-files=no"], { encoding: "utf8" })
-        .split("\n")
-        .filter((line) => line.trim().length > 0).length
+    const dirty =
+        options.dirtyNote === false
+            ? 0
+            : execFileSync("git", ["-C", sourcePath, "status", "--porcelain", "--untracked-files=no"], { encoding: "utf8" })
+                  .split("\n")
+                  .filter((line) => line.trim().length > 0).length
     if (dirty > 0) {
         printDiagnostic(`Note: ${dirty} uncommitted change(s) in ${source} are not included; only HEAD ${head.slice(0, 8)} is packed.`)
     }

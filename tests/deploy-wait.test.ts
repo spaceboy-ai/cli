@@ -425,6 +425,44 @@ describe("deploy waits ride out API outages", () => {
         expect(values).toEqual([expect.objectContaining({ id: "edp_1", status: "SUCCEEDED" })])
     })
 
+    it("deploys wait ends on SUCCEEDED (FINALIZING) at once, with the app URL and endpoints", async () => {
+        // Benchmark round 1: a wait looked stuck after SUCCEEDED (FINALIZING).
+        // FINALIZING is post-success bookkeeping: the deploy is usable, so the
+        // wait returns on the first read that says SUCCEEDED, never polls again.
+        mockGraphql({ environmentDeployById: deploy("RUNNING", "DEPLOYING_BACKEND") })
+        mockGraphql({ environmentDeployById: deploy("SUCCEEDED", "FINALIZING") })
+        mockGraphql({
+            environmentInfrastructure: {
+                id: "efi_1",
+                environmentId: "env_dev",
+                status: "READY",
+                deploySlug: "notes-dev",
+                hostingUrl: "https://notes.dev-sites.spaceboy.ai",
+                graphqlUrl: "https://fn.test/notes__graphql__request__api",
+                failureReason: null,
+            },
+        })
+
+        const exitCode = await run(["--json", "deploys", "wait", "edp_1"])
+
+        expect(exitCode).toBe(0)
+        expect(fetchMock).toHaveBeenCalledTimes(3)
+        const [value] = stdoutJson() as Array<{ status: string; stage: string; url: string; endpoints: { appUrl: string; functionsBaseUrl: string } }>
+        expect(value).toMatchObject({ status: "SUCCEEDED", stage: "FINALIZING", url: "https://notes.dev-sites.spaceboy.ai" })
+        expect(value!.endpoints.functionsBaseUrl).toBe("https://fn.test/notes__")
+        expect(stderrLines.join("")).toContain("Deploy edp_1: SUCCEEDED (FINALIZING)")
+    })
+
+    it("deploys wait prints the app URL for a person when it succeeds", async () => {
+        mockGraphql({ environmentDeployById: deploy("SUCCEEDED", "FINALIZING") })
+        fetchMock.mockRejectedValueOnce(new TypeError("fetch failed")) // endpoints are best-effort
+
+        const exitCode = await run(["deploys", "wait", "edp_1"])
+
+        expect(exitCode).toBe(0)
+        expect(stdoutLines.join("")).toContain("App:        https://notes.dev-sites.spaceboy.ai")
+    })
+
     it("deploys --deploy --wait on a failed deploy exits 1 with one error value carrying the deploy", async () => {
         mockGraphql({ environmentDeployById: deploy("FAILED", null, { failureReason: "Build failed" }) })
 

@@ -528,6 +528,14 @@ describe("spaceboy CLI", () => {
         expect(payload.kernel.upToDate).toBe(true)
     })
 
+    it("projects show takes --project like other commands, and refuses two different ids", async () => {
+        mockGraphqlResponse({ projects: { nodes: [{ id: "prj_1", name: "storefront", environmentCount: 2, createdTime: "2026-07-01T00:00:00Z" }] } })
+        mockGraphqlResponse({ projectKernelStatus: { projectId: "prj_1", vendoredKernelRef: "c", currentKernelRef: "c", upToDate: true } })
+        expect(await run(["--json", "projects", "show", "--project", "prj_1"])).toBe(0)
+        expect((JSON.parse(stdoutLines.join("")) as { id: string }).id).toBe("prj_1")
+        expect(await run(["projects", "show", "prj_1", "--project", "prj_2"])).toBe(2)
+    })
+
     it("deploy validates the target before calling the API", async () => {
         const exitCode = await run(["deploy", "--project", "prj_1", "--target", "staging"])
 
@@ -1203,6 +1211,23 @@ describe("spaceboy CLI", () => {
         expect(stderr).toContain("SUCCEEDED (PUBLISHING)")
         expect(stderr).toContain("https://testflight.apple.com/join/abc123")
         expect(stdoutLines.join("")).toContain("SUCCEEDED")
+    })
+
+    it("build ios prints what a build of an own bundle ID skipped (no public link)", async () => {
+        mockGraphqlResponse({ userDidRequestIosBuild: iosBuildFixture })
+        mockGraphqlResponse({
+            iosBuildById: {
+                ...iosBuildFixture,
+                status: "SUCCEEDED",
+                stage: "PUBLISHING",
+                testflightUrl: null,
+                notice: "com.example.fieldnotes is your own bundle ID, so this build changed nothing on the app in App Store Connect.",
+                finishedAt: "2026-07-18T00:10:00Z",
+            },
+        })
+        expect(await run(["build", "ios", "--project", "prj_1"])).toBe(0)
+        expect(JSON.parse(fetchMock.mock.calls[1]![1].body).query).toContain("notice")
+        expect(stdoutLines.join("") + stderrLines.join("")).toContain("Skipped: com.example.fieldnotes is your own bundle ID")
     })
 
     it("build android fails with the failure reason", async () => {

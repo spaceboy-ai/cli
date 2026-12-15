@@ -213,15 +213,17 @@ spaceboy app verify                     # the smoke steps in spaceboy.verify.jso
 
 | Command | What it does |
 | --- | --- |
-| `start` | Log in if needed, create an organization and a full-stack project, download it into a new folder, print the next step |
+| `start` | Log in if needed, create an organization and a full-stack project, download it into a new folder, print the next step. `--platforms ios,android` turns the phone apps on in the checkout's `repobot.deploy.json` (committed; nothing built or charged) |
 | `login` / `logout` / `whoami` | Browser-approved login (works before you have an account; `--token rbk_...` stores an existing key) |
 | `orgs list` / `use` / `create` | Organizations |
 | `projects list` / `show` / `create` / `delete` | Projects (`delete` needs `--yes`) |
 | `init` | Download a project's code into an empty folder as a git checkout linked to the project |
 | `push` | Ship new commits: preflight, pull request, merge into main and deploy the committed code, then print the URLs |
+| `add table` / `job` / `endpoint` / `env` / `migration` | Wire a table, scheduled job, HTTP endpoint, environment variable or migration into the project exactly as its starter expects; prints the files changed and the next command, and is idempotent |
 | `projects adopt`, `projects adoption show\|confirm\|accept\|reject\|cancel\|list` | The steps `push` runs, one at a time |
 | `deploy` / `deploys` / `deploy-cancel` / `undeploy` | Redeploy what is already hosted (not your new commits: that is `push`) to development (default) or production, list deploys, cancel one, delete an environment |
 | `logs` | Runtime warnings and errors of a deployed environment |
+| `jobs run` / `jobs runs` | Run a deployed environment's scheduled job now and wait for its result; list past runs |
 | `db tables` / `migrations` / `query` | A deployed environment's Postgres: schema, applied migrations, one SQL statement |
 | `db export` / `storage files` / `storage export` / `repo clone` | Leave with your data: the whole database as a `.sql.gz` file `psql` restores anywhere, every uploaded file (resumable), the repository with its history (`--mirror`). Production needs the organization owner and `--target production` |
 | `secrets list` / `set` / `unset` / `delete` / `doctor` | Custom secrets staged into deployed environments, byte for byte, one value per environment; development needs no publishing |
@@ -277,6 +279,10 @@ exist, the CLI reads the legacy `~/.repobot/config.json`. Environment
 variables override the file: `SPACEBOY_API_KEY`, `SPACEBOY_ACCOUNT`,
 `SPACEBOY_API_URL`, `SPACEBOY_CONFIG_PATH` (the older `REPOBOT_*` names
 still work).
+
+`spaceboy start` sends one anonymous count to the API (the API adds one to
+a daily total and stores nothing about you, your machine or your project).
+Turn it off with `SPACEBOY_TELEMETRY=0` or `DO_NOT_TRACK=1`.
 
 ## Other ways in
 

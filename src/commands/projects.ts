@@ -14,6 +14,7 @@ import {
     projectsQuery,
 } from "../operations.js"
 import { formatInstant, printDiagnostic, printJson, printLine, printSuccess, printTable } from "../output.js"
+import { requireProjectId } from "../projectLink.js"
 import { developmentDeployWarning, printDevelopmentDeployWarning } from "../pushPreflight.js"
 import { applyOrgOption, newIdempotencyKey } from "../resolve.js"
 import { registerAdoptCommands } from "./adopt.js"
@@ -70,10 +71,15 @@ export function registerProjectsCommands(program: Command): void {
         })
 
     projects
-        .command("show <projectId>")
-        .description("One project with kernel-staleness detail")
-        .action(async (projectId: string) => {
+        .command("show [projectId]")
+        .description("One project with kernel-staleness detail (the id as an argument or --project, like other commands; default: the folder's `spaceboy init` link)")
+        .option("--project <projectId>", "the project (same as the argument)")
+        .action(async (argument: string | undefined, options: { project?: string }) => {
             const json = program.opts<{ json?: boolean }>().json === true
+            if (argument !== undefined && options.project !== undefined && argument !== options.project) {
+                throw new CliError(`Two different projects were given (${argument} and --project ${options.project}); pass one.`, EXIT_USAGE)
+            }
+            const projectId = requireProjectId(argument ?? options.project)
             const [projectsData, kernelData] = await Promise.all([
                 graphqlRequest<ProjectsData>(projectsQuery, {
                     input: { connection: connectionInput(100) },

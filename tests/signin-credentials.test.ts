@@ -173,6 +173,30 @@ describe("integrations signin <method>", () => {
         expect(output).toContain("[redacted]")
     })
 
+    it("signin github status with nothing connected says development works through Spaceboy's shared client", async () => {
+        mockGraphql(currentUser)
+        mockGraphql({ integrationConnections: [], integrationBindings: [] })
+
+        const exitCode = await run(["--json", "integrations", "signin", "github", "status"])
+
+        expect(exitCode).toBe(0)
+        const output = JSON.parse(stdoutLines.join(""))
+        expect(output.connected).toBe(false)
+        expect(output.development).toContain("Spaceboy's shared development client")
+        expect(output.development).toContain("authScopes")
+        expect(output.next).toContain("spaceboy integrations signin github connect")
+    })
+
+    it("signin discord status offers no development fallback", async () => {
+        mockGraphql(currentUser)
+        mockGraphql({ integrationConnections: [], integrationBindings: [] })
+
+        const exitCode = await run(["--json", "integrations", "signin", "discord", "status"])
+
+        expect(exitCode).toBe(0)
+        expect(JSON.parse(stdoutLines.join("")).development).toBeUndefined()
+    })
+
     it("signin github disconnect warns that the next production deploy will be refused", async () => {
         mockGraphql(currentUser)
         mockGraphql({

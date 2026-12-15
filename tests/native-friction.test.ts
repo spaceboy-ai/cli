@@ -17,6 +17,12 @@ let stderrLines: string[]
 let starterNames: Set<string> | undefined
 const fetchMock = vi.fn()
 
+// `start` downloads the starter; these tests stop at the folder it would make.
+vi.mock("../src/commands/init.js", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("../src/commands/init.js")>()),
+    initProject: async (options: { dir: string }) => ({ dir: options.dir }),
+}))
+
 vi.mock("../src/starterTables.js", async (importOriginal) => ({
     ...(await importOriginal<typeof import("../src/starterTables.js")>()),
     starterTableNames: () => starterNames,
@@ -97,7 +103,7 @@ describe("native-app friction fixes", () => {
     })
 
     describe("the free development slot, up front", () => {
-        it("projects create warns, with the push's own refusal text and next command, and still creates", async () => {
+        it("projects create warns with the push's own refusal text and the person's options, never a paid command as the next step, and still creates", async () => {
             mockGraphql({ createProject: project })
             mockLimitRefusal()
 
@@ -107,12 +113,13 @@ describe("native-app friction fixes", () => {
             const warning = stderrLines.join("")
             expect(warning).toContain("would be refused right now")
             expect(warning).toContain(limitMessage)
-            expect(warning).toContain("Next: spaceboy billing publish --project prj_1")
+            expect(warning).toContain("Your person must choose one")
+            expect(warning).not.toContain("Next: spaceboy billing publish")
             expect(sent(1).query).toContain("deployAdmissionCheck")
             expect(sent(1).variables.input).toEqual({ projectId: "prj_1", target: "DEVELOPMENT" })
         })
 
-        it("--json stays one JSON value and carries the refusal as developmentDeploy", async () => {
+        it("--json stays one JSON value and carries the refusal as developmentDeploy, with the person's options and no next command", async () => {
             mockGraphql({ createProject: project })
             mockLimitRefusal()
 
@@ -120,12 +127,40 @@ describe("native-app friction fixes", () => {
 
             const output = JSON.parse(stdoutLines.join(""))
             expect(output.id).toBe("prj_1")
-            expect(output.developmentDeploy).toEqual({
-                admitted: false,
-                code: "FREE_DEVELOPMENT_LIMIT",
-                message: limitMessage,
-                nextCommand: "spaceboy billing publish --project prj_1",
-            })
+            expect(output.developmentDeploy).toMatchObject({ admitted: false, code: "FREE_DEVELOPMENT_LIMIT", nextCommand: null })
+            expect(output.developmentDeploy.message).toContain(limitMessage)
+            expect(output.developmentDeploy.options.map((option: { option: string; costsMoney: boolean }) => [option.option, option.costsMoney])).toEqual([
+                ["publish", true],
+                ["other_organization", false],
+            ])
+        })
+
+        it("start --json leads with blocked: the reason and the person's options, and no build-commit-push next step", async () => {
+            const dir = join(configDir, "blocked-app")
+            mockGraphql({ currentUser: currentUser.currentUser })
+            mockGraphql({ createProject: project })
+            mockGraphql(undefined, [
+                {
+                    message: limitMessage,
+                    extensions: {
+                        code: "FAILED_PRECONDITION",
+                        usageBilling: { code: "FREE_DEVELOPMENT_LIMIT", projectId: "prj_1", blockingProjectId: "prj_other", amountUsd: 10, nextCommand: "spaceboy billing publish --project prj_1" },
+                    },
+                },
+            ])
+
+            expect(await run(["--json", "start", "--name", "leap", "--dir", dir])).toBe(0)
+
+            const raw = stdoutLines.join("")
+            const output = JSON.parse(raw)
+            expect(Object.keys(output)[0]).toBe("blocked")
+            expect(output.blocked).toMatchObject({ reason: "FREE_DEVELOPMENT_LIMIT", decidedBy: "person" })
+            expect(output.blocked.ask).toMatch(/^Stop before building/)
+            expect(output.blocked.options.map((option: { option: string }) => option.option)).toEqual(["publish", "free_development_environment", "other_organization"])
+            expect(output.blocked.options[1]).toMatchObject({ command: "spaceboy undeploy --project prj_other --target development", deletesData: true, costsMoney: false })
+            expect(output.next).toMatch(/^Stop before building/)
+            expect(output.next).not.toMatch(/^Read AGENTS\.md/)
+            expect(output.next).not.toContain("billing publish")
         })
 
         it("says nothing when the deploy would be admitted, or when the answer is not a refusal", async () => {

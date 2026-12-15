@@ -323,6 +323,41 @@ describe("billing from the CLI", () => {
         expect(said).not.toContain("Published:")
     })
 
+    it("billing publish --confirm-charge from a key: prints the one approval link for the person, waits, then repeats the same publish with the approval", async () => {
+        const approval = {
+            code: "PERSON_APPROVAL_REQUIRED",
+            approvalUrl: "https://spaceboy.test/cli/login?code=CHRG-WXYZ",
+            approvalToken: "rbd_charge_secret",
+            userCode: "CHRG-WXYZ",
+            expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+            pollIntervalSeconds: 1,
+            action: "CHARGE_PUBLISH",
+            title: `Publish project notes (prj_1) for $${P} a month`,
+            details: [`Charged to the organization's card on file: $${P} a month.`],
+        }
+        mockGraphqlResponse({ projectDeployShape: { capabilities: [] } }) // the Stripe-note lookup runs first
+        mockGraphqlResponse(null, [{ message: "A person must approve this.", extensions: { code: "FAILED_PRECONDITION", personApproval: approval } }])
+        mockGraphqlResponse({ pollCliLogin: { status: "PENDING", token: null, email: null, accountId: null, accountName: null } })
+        mockGraphqlResponse({ pollCliLogin: { status: "APPROVED", token: null, email: null, accountId: null, accountName: null } })
+        mockGraphqlResponse({ publishProject: { published: true, alreadyPublished: false, checkoutUrl: null, billing: usageBilling([project("OK", 3)]) } })
+
+        expect(await run(["--json", "billing", "publish", "--project", "prj_1", "--confirm-charge", String(P)])).toBe(0)
+
+        const bodies = fetchMock.mock.calls.map((call) => JSON.parse(call[1].body) as { query: string; variables: Record<string, unknown> })
+        const publishes = fetchMock.mock.calls.filter((call) => String(JSON.parse(call[1].body).query).includes("publishProject"))
+        expect(publishes).toHaveLength(2)
+        expect((publishes[0]![1].headers as Record<string, string>)["x-spaceboy-approval-token"]).toBeUndefined()
+        expect((publishes[1]![1].headers as Record<string, string>)["x-spaceboy-approval-token"]).toBe("rbd_charge_secret")
+        expect(JSON.parse(publishes[1]![1].body).variables).toEqual(JSON.parse(publishes[0]![1].body).variables)
+        expect(bodies.filter((body) => body.query.includes("pollCliLogin"))).toHaveLength(2)
+        const stderr = stderrLines.join("")
+        expect(stderr).toContain("A person must approve this: Publish project notes (prj_1)")
+        expect(stderr).toContain("https://spaceboy.test/cli/login?code=CHRG-WXYZ")
+        expect(stderr).toContain('"state":"WAITING_FOR_PERSON"')
+        expect(stderr).not.toContain("rbd_charge_secret")
+        expect(JSON.parse(stdoutLines.join(""))).toMatchObject({ published: true, projectId: "prj_1" })
+    }, 15_000)
+
     it("billing publish of a payments app with no Stripe key for production says so, with the connect command", async () => {
         mockGraphqlResponse({ projectDeployShape: { capabilities: ["AUTH", "DATABASE", "PAYMENTS"] } })
         mockGraphqlResponse(currentUserData)

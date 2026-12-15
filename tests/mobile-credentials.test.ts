@@ -266,6 +266,69 @@ describe("integrations apple | apple-push | firebase-push", () => {
         expect(exitCode).toBe(0)
         expect(requestBody(4).variables.input).toEqual({ accountId: "acct_1", connectionId: "icn_1" })
         expect(JSON.parse(stdoutLines.join("")).disconnected.status).toBe("REVOKED")
+        // Disconnecting never touches the person's Apple team, and says so.
+        expect(JSON.parse(stdoutLines.join("")).note).toContain("never revokes anything at Apple")
+        expect(JSON.parse(stdoutLines.join("")).note).toContain("deleted its copies")
+    })
+
+    it("apple signing import never takes the .p12 password as an argument, and needs a terminal or --password-stdin", async () => {
+        const p12Path = join(keyDir, "dist.p12")
+        writeFileSync(p12Path, Buffer.from([0x30, 0x82, 0x01, 0x00]))
+        const withArgument = await run(["integrations", "apple", "signing", "import", "--p12-file", p12Path, "--password", "hunter2"])
+        expect(withArgument).not.toBe(0)
+        expect(fetchMock).not.toHaveBeenCalled()
+
+        const stdinWasTty = process.stdin.isTTY
+        Object.defineProperty(process.stdin, "isTTY", { value: false, configurable: true })
+        try {
+            const noTerminal = await run(["--json", "integrations", "apple", "signing", "import", "--p12-file", p12Path])
+            expect(noTerminal).toBe(2)
+            expect(stdoutLines.join("")).toContain("--password-stdin")
+            expect(fetchMock).not.toHaveBeenCalled()
+        } finally {
+            Object.defineProperty(process.stdin, "isTTY", { value: stdinWasTty, configurable: true })
+        }
+    })
+
+    it("apple signing import with --password-stdin at a terminal asks at the hidden prompt (never echoed)", async () => {
+        const p12Path = join(keyDir, "dist.p12")
+        writeFileSync(p12Path, Buffer.from([0x30, 0x82, 0x01, 0x00]))
+        mockGraphql(currentUser)
+        mockGraphql({ integrationConnections: [connection("icn_1", "APPLE")], integrationBindings: [] })
+        mockGraphql({ importAppleSigningIdentity: connection("icn_1", "APPLE") })
+        const stdin = process.stdin as NodeJS.ReadStream & { setRawMode?: (mode: boolean) => unknown }
+        const stdinWasTty = stdin.isTTY
+        const setRawModeWas = stdin.setRawMode
+        const rawModes: boolean[] = []
+        Object.defineProperty(stdin, "isTTY", { value: true, configurable: true })
+        stdin.setRawMode = (mode: boolean) => {
+            rawModes.push(mode)
+            return stdin
+        }
+        const typed = setInterval(() => {
+            if (stdin.listenerCount("data") > 0) {
+                clearInterval(typed)
+                stdin.emit("data", "s3cret-pass\r")
+            }
+        }, 5)
+        try {
+            const exitCode = await run(["--json", "integrations", "apple", "signing", "import", "--p12-file", p12Path, "--password-stdin"])
+            expect(exitCode).toBe(0)
+            expect(rawModes).toEqual([true, false])
+            const body = JSON.parse(String(fetchMock.mock.calls.at(-1)![1].body)) as { variables: { input: { password: string } } }
+            expect(body.variables.input.password).toBe("s3cret-pass")
+            expect(stdoutLines.join("")).not.toContain("s3cret-pass")
+        } finally {
+            clearInterval(typed)
+            Object.defineProperty(stdin, "isTTY", { value: stdinWasTty, configurable: true })
+            stdin.setRawMode = setRawModeWas
+        }
+    })
+
+    it("apple signing import refuses a missing .p12 before sending anything", async () => {
+        const exitCode = await run(["integrations", "apple", "signing", "import", "--p12-file", join(keyDir, "missing.p12"), "--password-stdin"])
+        expect(exitCode).toBe(2)
+        expect(fetchMock).not.toHaveBeenCalled()
     })
 
     it("apple disconnect asks which one when several are connected", async () => {

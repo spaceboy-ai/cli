@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -7,7 +7,7 @@ import { resetVersionWarningForTests } from "../src/client.js"
 import { adoptionPolling, packSource } from "../src/commands/adopt.js"
 import { deployPolling } from "../src/commands/deploy.js"
 import { runCli } from "../src/program.js"
-import { alreadyMergedAdoption, checkEnvironment, firstErrors, redact, runProjectCheck } from "../src/pushPreflight.js"
+import { alreadyMergedAdoption, checkEnvironment, firstErrors, redact, runProjectCheck, stopProjectChecks } from "../src/pushPreflight.js"
 import { createdTables } from "../src/starterTables.js"
 import { admission, fetchAnsweringAdmission } from "./admissionCheck.js"
 
@@ -164,7 +164,15 @@ describe("push preflight: nothing is written before what is knowable is checked"
         expect(error.code).toBe("FREE_DEVELOPMENT_LIMIT")
         expect(error.message).toContain("nothing was committed, opened or merged")
         expect(error.message).toContain('in use by project "Other" (prj_other)')
-        expect(error.nextCommand ?? error.action?.value).toBe("spaceboy billing publish --project prj_1")
+        // Only the person can choose (money or deleted data): no command is the next step, the options are listed.
+        expect(error.nextCommand ?? error.action?.value).toBeUndefined()
+        expect(error.message).toContain("Ask your person which option they want")
+        expect(error.details.usageBilling.nextCommand).toBeUndefined()
+        expect(error.details.usageBilling.options.map((option: { option: string; command: string }) => [option.option, option.command])).toEqual([
+            ["publish", "spaceboy billing publish --project prj_1"],
+            ["free_development_environment", "spaceboy undeploy --project prj_other --target development"],
+            ["other_organization", "spaceboy start --org <organization>"],
+        ])
         expect(JSON.stringify(error)).not.toContain("--force")
     })
 
@@ -201,21 +209,149 @@ describe("push preflight: nothing is written before what is knowable is checked"
         expect(operations()).toContain("CliCreateRepoAdoption")
     })
 
-    it("runs the project's `npm run check` and refuses on failure with the first errors, before uploading", async () => {
+    it("runs the project's `npm run check` alongside the upload and refuses on failure with the first errors: nothing committed, opened or merged", async () => {
         const failing = "node -e \"console.log('> tsc --noEmit'); console.error('src/app.ts(3,7): error TS2322: Type string is not assignable to type number.'); process.exit(2)\""
         const repo = makeRepo({ "README.md": "hi\n", "package.json": JSON.stringify({ scripts: { check: failing } }) })
         mockGraphql({ repoAdoptions: [] })
+        mockGraphql({ createRepoAdoption: { uploadUrl: "https://storage.test/up", uploadExpiresAt: "x", adoption: adoption("AWAITING_UPLOAD") } })
+        fetchMock.mockResolvedValueOnce({ status: 200, ok: true, headers: new Headers() })
+        mockGraphql({ submitRepoAdoption: adoption("AWAITING_CONFIRMATION") })
+        mockGraphql({ cancelRepoAdoption: adoption("CANCELLED") })
 
         const exitCode = await run(["--json", "push", "--source", repo])
 
         expect(exitCode).toBe(1)
-        expect(operations().filter((name) => WRITES.includes(name))).toEqual([])
+        // The upload ran with the check; the commit, the pull request and the merge waited for it.
+        expect(operations().filter((name) => WRITES.includes(name))).toEqual(["CliCreateRepoAdoption", "CliSubmitRepoAdoption"])
+        expect(operations()).toContain("CliCancelRepoAdoption")
         const error = JSON.parse(stdoutLines.join("")).error
         expect(error.code).toBe("CHECK_FAILED")
         expect(error.message).toContain("nothing was committed, opened or merged")
         expect(error.details.errors).toEqual(["src/app.ts(3,7): error TS2322: Type string is not assignable to type number."])
         expect(error.details.pushWithoutCheck).toBe(`spaceboy push --source ${repo} --no-check`)
         expect(error.action).toEqual({ kind: "run_command", value: "npm run check" })
+    })
+
+    it("the check and the upload overlap: the push's wall time is about the longer of the two, not their sum", async () => {
+        // A check that takes 1.5 s, and an upload + preflight that take 1.5 s.
+        const slow = "node -e \"setTimeout(() => process.exit(0), 1500)\""
+        const repo = makeRepo({ "README.md": "hi\n", "package.json": JSON.stringify({ scripts: { check: slow } }) })
+        const later = <T,>(value: T) => new Promise<T>((resolve) => setTimeout(() => resolve(value), 1500))
+        mockGraphql({ repoAdoptions: [] })
+        mockGraphql({ createRepoAdoption: { uploadUrl: "https://storage.test/up", uploadExpiresAt: "x", adoption: adoption("AWAITING_UPLOAD") } })
+        fetchMock.mockImplementationOnce(() => later({ status: 200, ok: true, headers: new Headers() }))
+        mockGraphql({ submitRepoAdoption: adoption("AWAITING_CONFIRMATION") })
+        mockGraphql({ confirmRepoAdoption: adoption("AWAITING_REVIEW") })
+        mockGraphql({ acceptRepoAdoption: adoption("ACCEPTED", { commitSha: "f00" }) })
+        mockGraphql({ userDidRequestEnvironmentDeploy: deploy("QUEUED", { id: "edp_9" }) })
+
+        const started = Date.now()
+        const exitCode = await run(["--json", "push", "--source", repo, "--no-wait"])
+        const elapsed = Date.now() - started
+
+        expect(exitCode).toBe(0)
+        expect(elapsed).toBeLessThan(2900)
+        expect(stderrLines.join("")).toContain("check passed")
+        // The commit came after the check's verdict.
+        const out = stderrLines.join("")
+        expect(out.indexOf("check passed")).toBeLessThan(out.indexOf("[2/4] Commit and pull request"))
+    })
+
+    it("a check that fails only after the preflight finished still stops the push before the commit", async () => {
+        const slow = "node -e \"setTimeout(() => process.exit(3), 800)\""
+        const repo = makeRepo({ "README.md": "hi\n", "package.json": JSON.stringify({ scripts: { check: slow } }) })
+        mockGraphql({ repoAdoptions: [] })
+        mockGraphql({ createRepoAdoption: { uploadUrl: "https://storage.test/up", uploadExpiresAt: "x", adoption: adoption("AWAITING_UPLOAD") } })
+        fetchMock.mockResolvedValueOnce({ status: 200, ok: true, headers: new Headers() })
+        mockGraphql({ submitRepoAdoption: adoption("AWAITING_CONFIRMATION") })
+        mockGraphql({ cancelRepoAdoption: adoption("CANCELLED") })
+
+        const exitCode = await run(["--json", "push", "--source", repo])
+
+        expect(exitCode).toBe(1)
+        expect(operations()).not.toContain("CliConfirmRepoAdoption")
+        expect(operations()).not.toContain("CliAcceptRepoAdoption")
+        expect(JSON.parse(stdoutLines.join("")).error.code).toBe("CHECK_FAILED")
+    })
+
+    it("a check that leaves the folder dirty: the note after it passes names what is not in the push", async () => {
+        const writes = "node -e \"require('fs').writeFileSync('generated.ts', 'x'); setTimeout(() => process.exit(0), 300)\""
+        const repo = makeRepo({ "README.md": "hi\n", "package.json": JSON.stringify({ scripts: { check: writes } }) })
+        mockGraphql({ repoAdoptions: [] })
+        mockGraphql({ createRepoAdoption: { uploadUrl: "https://storage.test/up", uploadExpiresAt: "x", adoption: adoption("AWAITING_UPLOAD") } })
+        fetchMock.mockResolvedValueOnce({ status: 200, ok: true, headers: new Headers() })
+        mockGraphql({ submitRepoAdoption: adoption("AWAITING_CONFIRMATION") })
+        mockGraphql({ confirmRepoAdoption: adoption("AWAITING_REVIEW") })
+        mockGraphql({ acceptRepoAdoption: adoption("ACCEPTED", { commitSha: "f00" }) })
+        mockGraphql({ userDidRequestEnvironmentDeploy: deploy("QUEUED", { id: "edp_9" }) })
+
+        expect(await run(["--json", "push", "--source", repo, "--no-wait"])).toBe(0)
+        const out = stderrLines.join("")
+        expect(out).toMatch(/Note: 1 uncommitted change\(s\) appeared while the check ran and are not in this push \(only the last commit is\): generated\.ts/)
+        expect(out.indexOf("check passed")).toBeLessThan(out.indexOf("appeared while the check ran"))
+        // Packing, while the check was still running, said nothing about the folder.
+        expect(out).not.toContain("are not included; only HEAD")
+    })
+
+    const foreverCheck = (pidFile: string) =>
+        `node -e "require('fs').writeFileSync(${JSON.stringify(pidFile).replace(/"/g, "'")}, String(process.pid)); setInterval(() => {}, 1000)"`
+    const waitForFile = async (file: string) => {
+        for (let i = 0; i < 200 && !existsSync(file); i++) {
+            await new Promise((resolve) => setTimeout(resolve, 50))
+        }
+    }
+    const expectDead = async (pidFile: string) =>
+        vi.waitFor(
+            () => {
+                const pid = Number(readFileSync(pidFile, "utf8"))
+                expect(() => process.kill(pid, 0)).toThrow()
+            },
+            { timeout: 10_000, interval: 100 },
+        )
+
+    it("an upload that fails while the check runs stops the check's process group instead of waiting for it", async () => {
+        const pidFile = join(scratch, "check.pid")
+        const repo = makeRepo({ "README.md": "hi\n", "package.json": JSON.stringify({ scripts: { check: foreverCheck(pidFile) } }) })
+        mockGraphql({ repoAdoptions: [] })
+        // The upload fails once the check is really running (its node wrote its pid).
+        fetchMock.mockImplementationOnce(async () => {
+            await waitForFile(pidFile)
+            return { status: 200, ok: true, headers: new Headers(), json: async () => ({ data: null, errors: [{ message: "upload refused", extensions: { code: "INTERNAL" } }] }) }
+        })
+        const sigintListeners = process.listenerCount("SIGINT")
+
+        const started = Date.now()
+        const exitCode = await run(["--json", "push", "--source", repo, "--check-timeout", "60"])
+        expect(exitCode).not.toBe(0)
+        expect(Date.now() - started).toBeLessThan(20_000)
+        expect(JSON.parse(stdoutLines.join("")).error.message).toContain("upload refused")
+        // npm's grandchild (the check's own node) is gone, and the CLI's signal hooks with it.
+        await expectDead(pidFile)
+        expect(process.listenerCount("SIGINT")).toBe(sigintListeners)
+    })
+
+    it("a push that throws before waiting for the check (packing) ends the check with it", async () => {
+        // A clean folder with no commit: the check starts, then packing throws.
+        const repo = join(scratch, "app")
+        mkdirSync(repo)
+        execFileSync("git", ["-C", repo, "init", "--quiet"])
+        writeFileSync(join(repo, ".git", "info", "exclude"), "package.json\n")
+        const pidFile = join(scratch, "check.pid")
+        writeFileSync(join(repo, "package.json"), JSON.stringify({ scripts: { check: foreverCheck(pidFile) } }))
+        mkdirSync(join(repo, ".spaceboy"))
+        writeFileSync(join(repo, ".spaceboy", "project.json"), JSON.stringify({ projectId: "prj_1" }))
+        mockGraphql({ repoAdoptions: [] })
+        const sigintListeners = process.listenerCount("SIGINT")
+
+        const exitCode = await run(["--json", "push", "--source", repo, "--check-timeout", "60"])
+        expect(exitCode).toBe(2)
+        expect(JSON.parse(stdoutLines.join("")).error.message).toContain("not a git checkout with a commit")
+        // Stopped in push's finally: the hooks are gone at once, and nothing of the check runs on.
+        expect(process.listenerCount("SIGINT")).toBe(sigintListeners)
+        await new Promise((resolve) => setTimeout(resolve, 1500))
+        if (existsSync(pidFile)) {
+            await expectDead(pidFile)
+        }
     })
 
     it("--no-check skips the project's check", async () => {
@@ -307,42 +443,39 @@ describe("push preflight: nothing is written before what is knowable is checked"
             writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts: { check } }))
             return dir
         }
-        const gate = (source: string, extra: Partial<Parameters<typeof runProjectCheck>[0]> = {}) => () =>
+        const gate = (source: string, extra: Partial<Parameters<typeof runProjectCheck>[0]> = {}) =>
             runProjectCheck({ source, rerunWithoutCheck: "spaceboy push --no-check", timeoutSeconds: 60, dirty: false, ...extra })
 
-        it("a check that never ends is stopped at the timeout: CHECK_TIMEOUT, naming --no-check", () => {
+        it("a check that never ends is stopped at the timeout: CHECK_TIMEOUT, naming --no-check", async () => {
             const source = project("node -e \"setInterval(() => {}, 1000)\"")
             const started = Date.now()
-            expect(gate(source, { timeoutSeconds: 1 })).toThrowError(expect.objectContaining({ apiCode: "CHECK_TIMEOUT" }))
+            const error = await gate(source, { timeoutSeconds: 1 }).then(() => undefined, (failure: unknown) => failure)
             expect(Date.now() - started).toBeLessThan(20_000)
-            try {
-                gate(source, { timeoutSeconds: 1 })()
-            } catch (error) {
-                expect((error as Error).message).toContain("--no-check")
-                expect((error as Error).message).toContain("--check-timeout")
-            }
+            expect(error).toMatchObject({ apiCode: "CHECK_TIMEOUT" })
+            expect((error as Error).message).toContain("--no-check")
+            expect((error as Error).message).toContain("--check-timeout")
         })
 
-        it("npm that cannot be started is not 'your code failed': a warning, and the push goes on", () => {
+        it("npm that cannot be started is not 'your code failed': a warning, and the push goes on", async () => {
             const source = project("exit 1")
             const path = process.env["PATH"]
             process.env["PATH"] = join(scratch, "no-such-bin")
             try {
-                expect(gate(source)).not.toThrow()
+                await expect(gate(source)).resolves.toBeUndefined()
             } finally {
                 process.env["PATH"] = path
             }
             expect(stderrLines.join("")).toContain("could not be judged")
         })
 
-        it("the check gets no CLI credentials, and the output is redacted of them", () => {
+        it("the check gets no CLI credentials, and the output is redacted of them", async () => {
             process.env["SPACEBOY_API_KEY"] = "rbk_PROBE_SECRET_123"
             process.env["REPOBOT_API_KEY"] = "rbk_PROBE_SECRET_456"
             const source = project(
                 "node -e \"console.error('error: key=' + (process.env.SPACEBOY_API_KEY || 'none') + ' ' + (process.env.REPOBOT_API_KEY || 'none')); process.exit(1)\"",
             )
             try {
-                gate(source)()
+                await gate(source)
                 expect.unreachable()
             } catch (error) {
                 const details = (error as { details: { errors: string[] } }).details
@@ -354,9 +487,26 @@ describe("push preflight: nothing is written before what is knowable is checked"
             delete process.env["REPOBOT_API_KEY"]
         })
 
-        it("with uncommitted changes the check is not run, and it says why (push sends the last commit)", () => {
+        it("while a check runs the CLI kills it on SIGINT, SIGTERM and exit; stopProjectChecks ends it at once", async () => {
+            const source = project("node -e \"setInterval(() => {}, 1000)\"")
+            const before = { SIGINT: process.listenerCount("SIGINT"), SIGTERM: process.listenerCount("SIGTERM"), exit: process.listenerCount("exit") }
+            const running = gate(source)
+            expect(process.listenerCount("SIGINT")).toBe(before.SIGINT + 1)
+            expect(process.listenerCount("SIGTERM")).toBe(before.SIGTERM + 1)
+            expect(process.listenerCount("exit")).toBe(before.exit + 1)
+            const started = Date.now()
+            stopProjectChecks()
+            await expect(running).resolves.toBeUndefined()
+            expect(Date.now() - started).toBeLessThan(5_000)
+            expect(process.listenerCount("SIGINT")).toBe(before.SIGINT)
+            expect(process.listenerCount("SIGTERM")).toBe(before.SIGTERM)
+            expect(process.listenerCount("exit")).toBe(before.exit)
+            expect(stderrLines.join("")).not.toContain("could not be judged")
+        })
+
+        it("with uncommitted changes the check is not run, and it says why (push sends the last commit)", async () => {
             const source = project("exit 1")
-            expect(gate(source, { dirty: true })).not.toThrow()
+            await expect(gate(source, { dirty: true })).resolves.toBeUndefined()
             expect(stderrLines.join("")).toContain("checks the working tree, which has uncommitted changes")
         })
     })

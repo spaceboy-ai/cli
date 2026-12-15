@@ -200,14 +200,21 @@ function git(dir: string, args: string[]): string {
     return result.stdout
 }
 
-/** Commits with the user's git identity, or a neutral one when none is set. */
-function commit(dir: string, message: string): boolean {
-    if (spawnSync("git", ["-C", dir, "diff", "--cached", "--quiet"]).status === 0) {
+/**
+ * Commits with the user's git identity, or a neutral one when none is set.
+ * With `paths`, only those files (staged first), whatever else is staged.
+ */
+export function commit(dir: string, message: string, paths: string[] = []): boolean {
+    if (paths.length > 0) {
+        git(dir, ["add", "--", ...paths])
+    }
+    if (spawnSync("git", ["-C", dir, "diff", "--cached", "--quiet", "--", ...paths]).status === 0) {
         return false
     }
     const hasIdentity = spawnSync("git", ["-C", dir, "config", "user.email"], { encoding: "utf8" }).stdout.trim() !== ""
     const identity = hasIdentity ? [] : ["-c", "user.name=Spaceboy CLI", "-c", "user.email=cli@users.noreply.spaceboy.ai"]
-    const result = spawnSync("git", ["-C", dir, ...identity, "commit", "--quiet", "-m", message], { encoding: "utf8" })
+    const only = paths.length > 0 ? ["--", ...paths] : []
+    const result = spawnSync("git", ["-C", dir, ...identity, "commit", "--quiet", "-m", message, ...only], { encoding: "utf8" })
     if (result.status !== 0) {
         throw new CliError(`git commit failed: ${(result.stderr || result.stdout).trim()}`, EXIT_FAILURE)
     }

@@ -47,6 +47,15 @@ export interface CreateAppleConnectionData {
     createAppleIntegrationConnection: GqlCredentialConnection
 }
 
+export const importAppleSigningIdentityMutation = `
+  mutation CliImportAppleSigningIdentity($input: ImportAppleSigningIdentityInput!) {
+    importAppleSigningIdentity(input: $input) { ${connectionFields} }
+  }
+`
+export interface ImportAppleSigningIdentityData {
+    importAppleSigningIdentity: GqlCredentialConnection
+}
+
 export const createApplePushConnectionMutation = `
   mutation CliCreateApplePushConnection($input: CreateApplePushIntegrationConnectionInput!) {
     createApplePushIntegrationConnection(input: $input) { ${connectionFields} }

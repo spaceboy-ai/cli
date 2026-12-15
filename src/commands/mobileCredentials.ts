@@ -13,7 +13,9 @@ import {
     GqlCredentialConnection,
     SetBindingData,
     VerifyConnectionData,
+    ImportAppleSigningIdentityData,
     createAppleConnectionMutation,
+    importAppleSigningIdentityMutation,
     createApplePushConnectionMutation,
     createFirebasePushConnectionMutation,
     credentialConnectionsQuery,
@@ -21,7 +23,7 @@ import {
     setBindingMutation,
     verifyConnectionMutation,
 } from "../mobileOperations.js"
-import { formatInstant, printDiagnostic, printJson, printSuccess, printTable } from "../output.js"
+import { formatInstant, printDiagnostic, printJson, printLine, printSuccess, printTable } from "../output.js"
 import { newIdempotencyKey, resolveAccount } from "../resolve.js"
 
 /**
@@ -63,6 +65,12 @@ export interface ProviderSpec {
     description: string
     /** One line for status output when nothing is connected. */
     howToConnect: string
+    /**
+     * What development environments use while nothing is connected (the
+     * GitHub and Google sign-in methods: Spaceboy's shared development
+     * client). Shown by status; absent = nothing.
+     */
+    developmentFallback?: string
 }
 
 const appleSpec: ProviderSpec = {
@@ -134,6 +142,35 @@ export function registerMobileCredentialCommands(integrations: Command, program:
             },
         )
     addStatusAndDisconnect(apple, appleSpec, isJson)
+    apple
+        .command("signing")
+        .description("The distribution certificate iOS builds sign with (one per Apple connection, made by Spaceboy at the first build)")
+        .command("import")
+        .description(
+            "Sign builds with a distribution certificate your team already has (for a team with no free certificate slot): export it with its private key from Keychain Access as a .p12. The password is asked at a hidden prompt (or read from stdin with --password-stdin), never taken as an argument",
+        )
+        .requiredOption("--p12-file <path>", "The exported .p12 (certificate and private key)")
+        .option("--connection <connectionId>", "Which Apple connection (required when more than one is connected)")
+        .option("--password-stdin", "Read the .p12 password from a pipe instead of a hidden prompt (at a terminal the hidden prompt is used anyway)")
+        .action(async (options: { p12File: string; connection?: string; passwordStdin?: boolean }) => {
+            const p12Base64 = (await readP12(options.p12File)).toString("base64")
+            // --password-stdin is for pipes; at a terminal the password is
+            // asked at the hidden prompt instead, so it is never echoed.
+            const password = options.passwordStdin === true && process.stdin.isTTY !== true ? await readPasswordFromStdin() : await promptP12Password()
+            const account = await resolveAccount()
+            const { connections } = await listProviderConnections(account.id, "APPLE")
+            const target = pickConnection(connections, options.connection, appleSpec)
+            const updated = (
+                await graphqlRequest<ImportAppleSigningIdentityData>(importAppleSigningIdentityMutation, {
+                    input: { accountId: account.id, connectionId: target.id, p12Base64, password },
+                })
+            ).importAppleSigningIdentity
+            if (isJson()) {
+                printJson({ provider: "APPLE", connection: updated, signing: "IMPORTED" })
+                return
+            }
+            printSuccess(`iOS builds of "${updated.label}" (${updated.id}) now sign with your certificate. The .p12 is stored with the connection and cannot be read back.`)
+        })
 
     // --- apple-push --------------------------------------------------------
     const applePush = providerCommand(integrations, applePushSpec)
@@ -223,12 +260,16 @@ export function addStatusAndDisconnect(command: Command, spec: ProviderSpec, isJ
                 inUseConnectionId: inUse?.id ?? null,
                 connections: rows,
                 ...(rows.length === 0 ? { next: spec.howToConnect } : {}),
+                ...(rows.length === 0 && spec.developmentFallback !== undefined ? { development: spec.developmentFallback } : {}),
             }
             if (isJson()) {
                 printJson(result)
                 return
             }
             if (rows.length === 0) {
+                if (spec.developmentFallback !== undefined) {
+                    printLine(spec.developmentFallback)
+                }
                 printDiagnostic(`No ${spec.title} connected. Connect one: ${spec.howToConnect}`)
                 return
             }
@@ -293,20 +334,32 @@ export function addStatusAndDisconnect(command: Command, spec: ProviderSpec, isJ
                 })
             ).deleteIntegrationConnection
             const isSignin = spec.command.startsWith("signin ")
+            const note = isSignin ? signinDisconnectNote(spec) : spec.provider === "APPLE" ? appleDisconnectNote : undefined
             if (isJson()) {
                 printJson({
                     provider: spec.provider,
                     disconnected: deleted,
-                    ...(isSignin ? { takesEffect: "next_deploy", note: signinDisconnectNote(spec) } : {}),
+                    ...(isSignin ? { takesEffect: "next_deploy" } : {}),
+                    ...(note !== undefined ? { note } : {}),
                 })
                 return
             }
             printSuccess(`Disconnected ${spec.title} "${deleted.label}" (${deleted.id}).`)
-            if (isSignin) {
-                printDiagnostic(signinDisconnectNote(spec))
+            if (note !== undefined) {
+                printDiagnostic(note)
             }
         })
 }
+
+/**
+ * Disconnecting Apple destroys Spaceboy's stored keys and never touches the
+ * person's Apple team: the distribution certificate builds signed with
+ * stays theirs.
+ */
+export const appleDisconnectNote =
+    "Spaceboy deleted its copies of the App Store Connect key and of the distribution signing key it kept for your builds. "
+    + "The certificate on your Apple team is untouched: Spaceboy never revokes anything at Apple. "
+    + "Revoke it at https://developer.apple.com/account/resources/certificates/list if nothing else uses it."
 
 /**
  * What a sign-in disconnect does and does not do. The credentials are
@@ -528,4 +581,91 @@ export async function readCredentialFile(path: string, flag: string): Promise<st
         throw new CliError(`${flag}: ${basename(path)} is larger than any key file should be; nothing was sent.`, EXIT_USAGE)
     }
     return (await readFile(path, "utf8")).trim()
+}
+
+const maxP12Bytes = 64 * 1024
+
+async function readP12(path: string): Promise<Buffer> {
+    let size: number
+    try {
+        size = (await stat(path)).size
+    } catch {
+        throw new CliError(`--p12-file: no file at ${path}.`, EXIT_USAGE)
+    }
+    if (size > maxP12Bytes) {
+        throw new CliError(`--p12-file: ${basename(path)} is larger than any certificate export; nothing was sent.`, EXIT_USAGE)
+    }
+    return readFile(path)
+}
+
+async function readPasswordFromStdin(): Promise<string> {
+    const chunks: Buffer[] = []
+    for await (const chunk of process.stdin) {
+        chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : (chunk as Buffer))
+    }
+    return Buffer.concat(chunks).toString("utf8").replace(/\r?\n$/, "")
+}
+
+/** A hidden prompt at a terminal: nothing typed or pasted is echoed. */
+function promptP12Password(): Promise<string> {
+    const stdin = process.stdin
+    if (!stdin.isTTY) {
+        throw new CliError("No terminal for the hidden password prompt: pipe the password in with --password-stdin.", EXIT_USAGE)
+    }
+    process.stderr.write(".p12 password (input hidden): ")
+    stdin.setRawMode(true)
+    stdin.resume()
+    stdin.setEncoding("utf8")
+    return new Promise((resolve, reject) => {
+        let value = ""
+        const finish = (error?: CliError): void => {
+            stdin.removeListener("data", onData)
+            stdin.setRawMode(false)
+            stdin.pause()
+            process.stderr.write("\n")
+            if (error !== undefined) {
+                reject(error)
+            } else {
+                resolve(value)
+            }
+        }
+        const onData = (chunk: string): void => {
+            for (const character of chunk) {
+                if (character === "\r" || character === "\n" || character === "\u0004") {
+                    finish()
+                    return
+                }
+                if (character === "\u0003") {
+                    finish(new CliError("Cancelled; nothing was sent.", EXIT_USAGE))
+                    return
+                }
+                if (character === "\u007f" || character === "\b") {
+                    value = value.slice(0, -1)
+                } else if (character >= " ") {
+                    value += character
+                }
+            }
+        }
+        stdin.on("data", onData)
+    })
+}
+
+function pickConnection(connections: GqlCredentialConnection[], connectionId: string | undefined, spec: ProviderSpec): GqlCredentialConnection {
+    if (connectionId !== undefined) {
+        const found = connections.find((connection) => connection.id === connectionId)
+        if (found === undefined) {
+            throw new CliError(`No ${spec.title} connection ${connectionId} in this organization.`, EXIT_FAILURE)
+        }
+        return found
+    }
+    if (connections.length === 1) {
+        return connections[0]!
+    }
+    if (connections.length === 0) {
+        throw new CliError(`No ${spec.title} is connected. Connect one: ${spec.howToConnect}`, EXIT_FAILURE)
+    }
+    throw new CliError(
+        `${String(connections.length)} ${spec.title} connections exist (${connections.map((connection) => connection.id).join(", ")}); choose one with --connection <id>.`,
+        EXIT_USAGE,
+    )
 }

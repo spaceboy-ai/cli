@@ -19,6 +19,7 @@ import {
     usageSummaryQuery,
 } from "./operations.js"
 import { PersonApprovalRefusal, personApprovalRefusalOf, waitForPersonApproval } from "./personApproval.js"
+import { personChoiceFor, PersonOption } from "./personChoice.js"
 import { printDiagnostic } from "./output.js"
 import { CLI_VERSION, compareVersions } from "./version.js"
 
@@ -201,6 +202,8 @@ export interface UsageBillingRefusal {
     checkoutReplacedExpired?: boolean
     /** ALWAYS_ON_LIMIT: the most functions one production environment may keep warm. */
     limit?: number
+    /** FREE_DEVELOPMENT_LIMIT (added by this CLI): the options only the person may choose between. */
+    options?: PersonOption[]
 }
 
 /** Whether a CliError is a usage-billing refusal, and which one. */
@@ -251,6 +254,15 @@ function usageBillingError(message: string, refusal: UsageBillingRefusal): CliEr
             action = { kind: "run_command", value: command }
             text = message.includes(`\`${command}\``) ? message : `${message}\n\nRun \`${command}\`, then start the build again.`
             refusal = { ...refusal, nextCommand: command }
+            break
+        }
+        case "FREE_DEVELOPMENT_LIMIT": {
+            // Only the person can choose (one option costs money, one deletes
+            // data): no command is the next step, the options are listed.
+            const options = personChoiceFor(refusal.code, refusal, refusal.projectId) ?? []
+            action = undefined
+            text = `${message}\n\nAsk your person which option they want; do not pick one yourself.`
+            refusal = { ...refusal, nextCommand: undefined, options }
             break
         }
         default:

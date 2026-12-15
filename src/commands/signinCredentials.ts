@@ -37,13 +37,18 @@ interface OAuthClientMethod {
     displayName: string
     /** Where the client is created; shown in help. */
     console: string
+    /**
+     * Scopes Spaceboy's shared development client may request (server:
+     * DevSigninProviders.ts); set only for the providers that have one.
+     */
+    developmentScopes?: string
 }
 
 // Mirrors the server's OAuthSigninCatalog (plus Google, which has its own
 // connect mutation). The server validates the provider either way.
 const oauthClientMethods: OAuthClientMethod[] = [
-    { method: "google", provider: "GOOGLE_SIGNIN", displayName: "Google", console: "Google Cloud console -> APIs & Services -> Credentials (OAuth client ID, Web application)" },
-    { method: "github", provider: "GITHUB_SIGNIN", displayName: "GitHub", console: "GitHub Developer settings -> OAuth Apps" },
+    { method: "google", provider: "GOOGLE_SIGNIN", displayName: "Google", console: "Google Cloud console -> APIs & Services -> Credentials (OAuth client ID, Web application)", developmentScopes: "openid, email, profile" },
+    { method: "github", provider: "GITHUB_SIGNIN", displayName: "GitHub", console: "GitHub Developer settings -> OAuth Apps", developmentScopes: "read:user, user:email; with a payment method on file also public_repo, repo, read:org, gist" },
     { method: "facebook", provider: "FACEBOOK_SIGNIN", displayName: "Facebook", console: "Meta for Developers (Facebook Login app)" },
     { method: "discord", provider: "DISCORD_SIGNIN", displayName: "Discord", console: "Discord Developer Portal -> OAuth2" },
     { method: "x", provider: "X_SIGNIN", displayName: "X", console: "X Developer Portal (OAuth 2.0 app)" },
@@ -57,7 +62,7 @@ export function registerSigninCredentialCommands(integrations: Command, program:
     const signin = integrations
         .command("signin")
         .description(
-            "OAuth sign-in credentials (Google, Apple, GitHub, Facebook, Discord, X, LinkedIn): production deploys of an app that lists the method in repobot.deploy.json authMethods are refused until they are connected",
+            "OAuth sign-in credentials (Google, Apple, GitHub, Facebook, Discord, X, LinkedIn): production deploys of an app that lists the method in repobot.deploy.json authMethods are refused until they are connected. Development environments sign in to GitHub and Google with no setup through Spaceboy's shared development client",
         )
 
     for (const client of oauthClientMethods) {
@@ -67,6 +72,14 @@ export function registerSigninCredentialCommands(integrations: Command, program:
             title: `${client.displayName} sign-in client`,
             description: `The ${client.displayName} OAuth client behind the app's "Continue with ${client.displayName}" button`,
             howToConnect: `spaceboy integrations signin ${client.method} connect --client-id <id> --client-secret-file <file>`,
+            ...(client.developmentScopes !== undefined
+                ? {
+                      developmentFallback:
+                          `Development environments: ${client.displayName} sign-in works with no setup through Spaceboy's shared development client ` +
+                          `(consent screen "Development sign-in via Spaceboy"; scopes it may request: ${client.developmentScopes}; ` +
+                          `ask for more in repobot.deploy.json "authScopes": {"${client.method}": [...]}; at most 5 distinct users per environment, 25 with a payment method). Production needs your own client.`,
+                  }
+                : {}),
         }
         const command = signin.command(client.method).description(`${spec.description}: connect, status, disconnect`)
         command

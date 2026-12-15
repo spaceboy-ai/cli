@@ -380,6 +380,9 @@ function printResultLinks(build: MobileBuild): void {
     if ("testflightUrl" in build && build.testflightUrl) {
         printSuccess(`TestFlight: ${build.testflightUrl}`)
     }
+    if ("notice" in build && build.notice) {
+        printLine(`Skipped: ${build.notice}`)
+    }
     if ("apkDownloadUrl" in build && build.apkDownloadUrl) {
         printSuccess(`APK download (short-lived link): ${build.apkDownloadUrl}`)
     }

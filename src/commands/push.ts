@@ -21,7 +21,14 @@ import { printDiagnostic, printJson, printLine, printSuccess } from "../output.j
 import { requireProjectId } from "../projectLink.js"
 import { describeStarterMove } from "../starterMove.js"
 import { acceptAdoption, cancelAdoption, cancellableAdoptionStatuses, confirmAdoption, packSource, printReport, starterUpgradeCommand, startAdoption } from "./adopt.js"
-import { DEFAULT_CHECK_TIMEOUT_SECONDS, alreadyMergedAdoption, refuseWhenDeployWouldBeRefused, runProjectCheck } from "../pushPreflight.js"
+import {
+    DEFAULT_CHECK_TIMEOUT_SECONDS,
+    alreadyMergedAdoption,
+    refuseWhenDeployWouldBeRefused,
+    runProjectCheck,
+    stopProjectChecks,
+    uncommittedChanges,
+} from "../pushPreflight.js"
 import {
     connectionsHint,
     deployEndpoints,
@@ -56,7 +63,7 @@ export function registerPushCommands(program: Command): void {
         .option("--timeout <minutes>", "How long to wait for the deploy", "30")
         .option("--allow-dirty", "Push even though the folder has uncommitted changes (they are NOT included)")
         .option("--yes", "Same as --allow-dirty")
-        .option("--no-check", "Skip running the project's `npm run check` before uploading")
+        .option("--no-check", "Skip the project's `npm run check` (it runs alongside the upload; the merge waits for it)")
         .option("--check-timeout <seconds>", "How long `npm run check` may run before the push stops", String(DEFAULT_CHECK_TIMEOUT_SECONDS))
         .option(
             "--no-wait",
@@ -78,175 +85,250 @@ export function registerPushCommands(program: Command): void {
                 wait: boolean
                 verbose?: boolean
             }) => {
-                const json = program.opts<{ json?: boolean }>().json === true
-                const source = resolve(options.source)
-                const projectId = requireProjectId(options.project, source)
-                const target = parseTarget(options.target)
-                const notice = environmentNotice()
-                if (notice !== undefined) {
-                    printDiagnostic(notice)
-                }
-                const dirty = refuseOrWarnOnUncommittedChanges(source, options.allowDirty === true || options.yes === true, options)
-
-                const adoptions = await refuseOnPendingAdoption(projectId)
-
-                // Everything knowable before a write is checked here, before
-                // the upload: a refused push leaves the hosted repository
-                // untouched (no commit, no pull request, no merge).
-                const admission = options.deploy ? await refuseWhenDeployWouldBeRefused({ projectId, target, source }) : { mainHeadSha: null }
-                if (options.check) {
-                    const timeoutSeconds = Number(options.checkTimeout)
-                    if (!Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0) {
-                        throw new CliError("--check-timeout must be a number of seconds above 0.", EXIT_USAGE)
+                // The project's check runs detached while the push goes on: whatever
+                // ends the push (an error before the check is waited for
+                // included), the check ends with it.
+                try {
+                    const json = program.opts<{ json?: boolean }>().json === true
+                    const source = resolve(options.source)
+                    const projectId = requireProjectId(options.project, source)
+                    const target = parseTarget(options.target)
+                    const notice = environmentNotice()
+                    if (notice !== undefined) {
+                        printDiagnostic(notice)
                     }
-                    runProjectCheck({ source, rerunWithoutCheck: pushCommand(options, "--no-check"), timeoutSeconds, dirty })
-                }
+                    const dirty = refuseOrWarnOnUncommittedChanges(source, options.allowDirty === true || options.yes === true, options)
 
-                const packed = packSource(source)
-                // Only while main's head is still that merge: otherwise main
-                // holds something else and this tree is pushed as usual.
-                const merged = alreadyMergedAdoption(adoptions, packed.sha256, admission.mainHeadSha)
-                if (merged !== undefined) {
-                    packed.cleanup()
-                    await pushAlreadyMerged({ json, projectId, target, options, merged })
-                    return
-                }
+                    const adoptions = await refuseOnPendingAdoption(projectId)
 
-                printDiagnostic("[1/4] Upload and preflight")
-                const preflighted = await startAdoption({ project: projectId, source, packed })
-                const report = preflighted.report
-                if (preflighted.status === "FAILED" || report === null) {
-                    throw new CliError(
-                        `The preflight failed: ${preflighted.failureReason ?? preflighted.status}`,
-                        EXIT_FAILURE,
-                        undefined,
-                        undefined,
-                        compactAdoption(preflighted),
-                    )
-                }
-                if (preflighted.status === "BLOCKED") {
-                    if (!json) {
-                        printReport(report)
+                    // Everything knowable before a write is checked here, before
+                    // the upload: a refused push leaves the hosted repository
+                    // untouched (no commit, no pull request, no merge).
+                    const admission = options.deploy ? await refuseWhenDeployWouldBeRefused({ projectId, target, source }) : { mainHeadSha: null }
+                    // The project's check runs alongside the packing, the upload
+                    // and the server's preflight; only the first write that
+                    // counts (the commit and pull request, then the merge) waits
+                    // for it. A failing check cancels the uploaded adoption.
+                    let check: ConcurrentCheck = { settled: Promise.resolve(undefined), gate: async () => undefined }
+                    if (options.check) {
+                        const timeoutSeconds = Number(options.checkTimeout)
+                        if (!Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0) {
+                            throw new CliError("--check-timeout must be a number of seconds above 0.", EXIT_USAGE)
+                        }
+                        check = concurrentCheck(runProjectCheck({ source, rerunWithoutCheck: pushCommand(options, "--no-check"), timeoutSeconds, dirty }))
                     }
-                    const upgrade = starterUpgradeCommand(report, options)
-                    throw new CliError(
-                        upgrade !== undefined
-                            ? `The tree is on an older starter than this project (kernel contract v${report.kernelContractVersion} vs v${report.templateKernelContractVersion}); nothing was merged. See every file the upgrade touches with: ${upgrade} --plan; then run ${upgrade}, resolve what it lists, commit, and push again.`
-                            : "The preflight found blocking problems (listed above); nothing was merged. Fix them, commit, and push again.",
-                        EXIT_FAILURE,
-                        undefined,
-                        upgrade !== undefined ? { kind: "run_command", value: upgrade } : undefined,
-                        compactAdoption(preflighted),
-                    )
-                }
-                // Warnings accepted on an earlier push (the same findings in the
-                // same files; secret-shaped ones only, kept in the CLI state folder) are not asked
-                // again; any new or changed finding still stops the push.
-                const rememberedFindings =
-                    report.verdict === "NEEDS_ACKNOWLEDGEMENT" && options.acknowledge === undefined
-                        ? rememberedWarnings(projectId, report)
-                        : undefined
-                const remembered = rememberedFindings !== undefined
-                if (rememberedFindings !== undefined) {
-                    const files = [...new Set(rememberedFindings.map((finding) => finding.path ?? "-"))]
-                    printDiagnostic(
-                        `      ${rememberedFindings.length} secret-shaped warning(s) already acknowledged on an earlier push, unchanged; continuing (${files.join(", ")}).`,
-                    )
-                }
-                const acknowledgement = remembered ? report.digest : options.acknowledge
-                if (report.verdict === "NEEDS_ACKNOWLEDGEMENT" && acknowledgement !== report.digest) {
-                    if (!json) {
-                        printReport(report)
+
+                    // No uncommitted-changes note from packing: the folder was
+                    // judged above, and the check (still running) may be writing
+                    // to it; runProjectCheck says what it left once it is done.
+                    const packed = packSource(source, { dirtyNote: false })
+                    // Only while main's head is still that merge: otherwise main
+                    // holds something else and this tree is pushed as usual.
+                    const merged = alreadyMergedAdoption(adoptions, packed.sha256, admission.mainHeadSha)
+                    if (merged !== undefined) {
+                        packed.cleanup()
+                        await check.gate()
+                        await pushAlreadyMerged({ json, projectId, target, options, merged })
+                        return
                     }
-                    // Release the project's one active-adoption slot, so the
-                    // `push --acknowledge` suggested below can start a fresh
-                    // adoption of the same tree (the digest is a function of
-                    // the tree, so it matches again).
-                    await graphqlRequest(cancelRepoAdoptionMutation, { input: { adoptionId: preflighted.id } })
-                    const again = pushCommand(options, `--acknowledge ${report.digest}`)
-                    if (!json) {
-                        printLine("")
-                        printLine(warningSummary(report, preflighted.id))
+
+                    printDiagnostic("[1/4] Upload and preflight")
+                    const preflighted = await uploadUnlessCheckFails(startAdoption({ project: projectId, source, packed }), check)
+                    const report = preflighted.report
+                    if (preflighted.status === "FAILED" || report === null) {
+                        throw new CliError(
+                            `The preflight failed: ${preflighted.failureReason ?? preflighted.status}`,
+                            EXIT_FAILURE,
+                            undefined,
+                            undefined,
+                            compactAdoption(preflighted),
+                        )
                     }
-                    throw new CliError(
-                        `The preflight has warnings; nothing was merged (adoption ${preflighted.id} cancelled). If they are fine, run: ${again}`,
-                        EXIT_FAILURE,
-                        undefined,
-                        { kind: "run_command", value: again },
-                        compactAdoption(preflighted),
-                    )
-                }
-
-                printDiagnostic("[2/4] Commit and pull request")
-                // A development deploy is recorded with the confirmation, so the
-                // server requests it when it accepts the merge: a CLI that dies
-                // after the merge strands nothing. (Production is never
-                // deployed by the server for a push; the CLI asks below.)
-                const written = await confirmAdoption(
-                    preflighted,
-                    report.verdict === "NEEDS_ACKNOWLEDGEMENT" ? acknowledgement : undefined,
-                    options.deploy && target === "DEVELOPMENT" ? "DEVELOPMENT" : undefined,
-                )
-                if (report.verdict === "NEEDS_ACKNOWLEDGEMENT") {
-                    rememberAcknowledged(projectId, report)
-                }
-                printDiagnostic(`      ${written.prUrl ?? "(pull request opened)"}`)
-
-                printDiagnostic("[3/4] Merge into main")
-                const accepted: GqlRepoAdoption = await acceptAdoption(written.id)
-                if (accepted.status !== "ACCEPTED") {
-                    throw new CliError(
-                        `The merge did not complete (adoption ${accepted.id} is ${accepted.status}${accepted.failureReason ? `: ${accepted.failureReason}` : ""}).`,
-                        EXIT_FAILURE,
-                        undefined,
-                        undefined,
-                        compactAdoption(accepted),
-                    )
-                }
-
-                if (!options.deploy) {
-                    const checks = await readMainChecks(projectId)
-                    if (json) {
-                        printJson({ status: "MERGED", url: null, acknowledgedFromMemory: rememberedFindings?.length ?? 0, adoption: options.verbose === true ? accepted : compactAdoption(accepted), deploy: null, checks })
-                    } else {
-                        printChecksLine(checks, projectId)
-                        printInfoSummary(accepted, options.verbose === true)
-                        printSuccess(`Merged into main (${accepted.commitSha ?? accepted.id}). Deploy with: spaceboy deploy --project ${projectId}`)
-                        printLine(`Result:     MERGED (not deployed)`)
+                    if (preflighted.status === "BLOCKED") {
+                        if (!json) {
+                            printReport(report)
+                        }
+                        const upgrade = starterUpgradeCommand(report, options)
+                        throw new CliError(
+                            upgrade !== undefined
+                                ? `The tree is on an older starter than this project (kernel contract v${report.kernelContractVersion} vs v${report.templateKernelContractVersion}); nothing was merged. See every file the upgrade touches with: ${upgrade} --plan; then run ${upgrade}, resolve what it lists, commit, and push again.`
+                                : "The preflight found blocking problems (listed above); nothing was merged. Fix them, commit, and push again.",
+                            EXIT_FAILURE,
+                            undefined,
+                            upgrade !== undefined ? { kind: "run_command", value: upgrade } : undefined,
+                            compactAdoption(preflighted),
+                        )
                     }
-                    return
-                }
+                    // Warnings accepted on an earlier push (the same findings in the
+                    // same files; secret-shaped ones only, kept in the CLI state folder) are not asked
+                    // again; any new or changed finding still stops the push.
+                    const rememberedFindings =
+                        report.verdict === "NEEDS_ACKNOWLEDGEMENT" && options.acknowledge === undefined
+                            ? rememberedWarnings(projectId, report)
+                            : undefined
+                    const remembered = rememberedFindings !== undefined
+                    if (rememberedFindings !== undefined) {
+                        const files = [...new Set(rememberedFindings.map((finding) => finding.path ?? "-"))]
+                        printDiagnostic(
+                            `      ${rememberedFindings.length} secret-shaped warning(s) already acknowledged on an earlier push, unchanged; continuing (${files.join(", ")}).`,
+                        )
+                    }
+                    const acknowledgement = remembered ? report.digest : options.acknowledge
+                    if (report.verdict === "NEEDS_ACKNOWLEDGEMENT" && acknowledgement !== report.digest) {
+                        if (!json) {
+                            printReport(report)
+                        }
+                        // Release the project's one active-adoption slot, so the
+                        // `push --acknowledge` suggested below can start a fresh
+                        // adoption of the same tree (the digest is a function of
+                        // the tree, so it matches again).
+                        await graphqlRequest(cancelRepoAdoptionMutation, { input: { adoptionId: preflighted.id } })
+                        const again = pushCommand(options, `--acknowledge ${report.digest}`)
+                        if (!json) {
+                            printLine("")
+                            printLine(warningSummary(report, preflighted.id))
+                        }
+                        throw new CliError(
+                            `The preflight has warnings; nothing was merged (adoption ${preflighted.id} cancelled). If they are fine, run: ${again}`,
+                            EXIT_FAILURE,
+                            undefined,
+                            { kind: "run_command", value: again },
+                            compactAdoption(preflighted),
+                        )
+                    }
 
-                printDiagnostic(`[4/4] Deploy to ${target.toLowerCase()}`)
-                // On a server that requested the deploy itself when it accepted
-                // the merge, this call returns that same deploy.
-                const deployId = await requestDeployQueued({
-                    projectId,
-                    target,
-                    trigger: "CLI_PUSH",
-                    pushAdoptionId: accepted.id,
-                    queue: true,
-                    queueTimeoutMinutes: Number(options.timeout),
-                }).then(
-                    (requested) => requested.userDidRequestEnvironmentDeploy.id,
-                    (error: unknown) => serverRequestedDeployOrThrow(error, projectId, accepted),
-                )
-                if (!options.wait) {
-                    printDeployRequested({ json, deployId, projectId, target, adoption: accepted, verbose: options.verbose === true })
-                    return
+                    printDiagnostic("[2/4] Commit and pull request")
+                    // A development deploy is recorded with the confirmation, so the
+                    // server requests it when it accepts the merge: a CLI that dies
+                    // after the merge strands nothing. (Production is never
+                    // deployed by the server for a push; the CLI asks below.)
+                    const written = await confirmAdoption(
+                        preflighted,
+                        report.verdict === "NEEDS_ACKNOWLEDGEMENT" ? acknowledgement : undefined,
+                        options.deploy && target === "DEVELOPMENT" ? "DEVELOPMENT" : undefined,
+                    )
+                    if (report.verdict === "NEEDS_ACKNOWLEDGEMENT") {
+                        rememberAcknowledged(projectId, report)
+                    }
+                    printDiagnostic(`      ${written.prUrl ?? "(pull request opened)"}`)
+
+                    printDiagnostic("[3/4] Merge into main")
+                    const accepted: GqlRepoAdoption = await acceptAdoption(written.id)
+                    if (accepted.status !== "ACCEPTED") {
+                        throw new CliError(
+                            `The merge did not complete (adoption ${accepted.id} is ${accepted.status}${accepted.failureReason ? `: ${accepted.failureReason}` : ""}).`,
+                            EXIT_FAILURE,
+                            undefined,
+                            undefined,
+                            compactAdoption(accepted),
+                        )
+                    }
+
+                    if (!options.deploy) {
+                        const checks = await readMainChecks(projectId)
+                        if (json) {
+                            printJson({ status: "MERGED", url: null, acknowledgedFromMemory: rememberedFindings?.length ?? 0, adoption: options.verbose === true ? accepted : compactAdoption(accepted), deploy: null, checks })
+                        } else {
+                            printChecksLine(checks, projectId)
+                            printInfoSummary(accepted, options.verbose === true)
+                            printSuccess(`Merged into main (${accepted.commitSha ?? accepted.id}). Deploy with: spaceboy deploy --project ${projectId}`)
+                            printLine(`Result:     MERGED (not deployed)`)
+                        }
+                        return
+                    }
+
+                    printDiagnostic(`[4/4] Deploy to ${target.toLowerCase()}`)
+                    // On a server that requested the deploy itself when it accepted
+                    // the merge, this call returns that same deploy.
+                    const deployId = await requestDeployQueued({
+                        projectId,
+                        target,
+                        trigger: "CLI_PUSH",
+                        pushAdoptionId: accepted.id,
+                        queue: true,
+                        queueTimeoutMinutes: Number(options.timeout),
+                    }).then(
+                        (requested) => requested.userDidRequestEnvironmentDeploy.id,
+                        (error: unknown) => serverRequestedDeployOrThrow(error, projectId, accepted),
+                    )
+                    if (!options.wait) {
+                        printDeployRequested({ json, deployId, projectId, target, adoption: accepted, verbose: options.verbose === true })
+                        return
+                    }
+                    await followDeploy({
+                        json,
+                        deployId,
+                        projectId,
+                        target,
+                        timeoutMinutes: Number(options.timeout),
+                        adoption: accepted,
+                        acknowledgedFromMemory: rememberedFindings?.length ?? 0,
+                        verbose: options.verbose === true,
+                    })
+                } finally {
+                    stopProjectChecks()
                 }
-                await followDeploy({
-                    json,
-                    deployId,
-                    projectId,
-                    target,
-                    timeoutMinutes: Number(options.timeout),
-                    adoption: accepted,
-                    acknowledgedFromMemory: rememberedFindings?.length ?? 0,
-                    verbose: options.verbose === true,
-                })
             },
         )
+}
+
+/** The project's check, running while the push uploads. */
+export interface ConcurrentCheck {
+    /** Resolves when the check ended: with its refusal, or undefined when the push may go on. */
+    settled: Promise<unknown>
+    /** Waits for the check; throws its refusal. */
+    gate: () => Promise<void>
+}
+
+/** Wraps a running check so its failure is held (never an unhandled rejection) until the push asks for it. */
+export function concurrentCheck(running: Promise<void>): ConcurrentCheck {
+    const settled = running.then(
+        () => undefined,
+        (error: unknown) => error ?? new Error("npm run check failed"),
+    )
+    return {
+        settled,
+        gate: async () => {
+            const failure = await settled
+            if (failure !== undefined) {
+                throw failure
+            }
+        },
+    }
+}
+
+/**
+ * The upload and the server's preflight, then the check's verdict: nothing
+ * is committed, opened or merged before both are in. When the check failed,
+ * the adoption the upload created is cancelled (it has written nothing) and
+ * the check's error is the push's, exactly as when the check ran first.
+ * When the upload itself fails, a check still running is stopped, not
+ * waited for.
+ */
+export async function uploadUnlessCheckFails(upload: Promise<GqlRepoAdoption>, check: ConcurrentCheck): Promise<GqlRepoAdoption> {
+    let adoption: GqlRepoAdoption | undefined
+    try {
+        adoption = await upload
+    } catch (uploadError) {
+        // Nothing was written and the push ends here: a check that already
+        // failed is still the push's error, but one still running is not
+        // waited for (it is stopped).
+        const pending = Symbol("pending")
+        const known = await Promise.race([check.settled, Promise.resolve(pending)])
+        if (known !== pending && known !== undefined) {
+            throw known
+        }
+        stopProjectChecks()
+        throw uploadError
+    }
+    const failure = await check.settled
+    if (failure !== undefined) {
+        if (adoption !== undefined && cancellableAdoptionStatuses.has(adoption.status)) {
+            await cancelAdoption(adoption.id).catch(() => undefined)
+        }
+        throw failure
+    }
+    return adoption
 }
 
 /**
@@ -854,13 +936,7 @@ function printChecksLine(checks: MainChecks | null, projectId: string): void {
     printDiagnostic(`${describeMainChecks(checks)}.${suffix}`)
 }
 
-/** Lines of `git status --porcelain` that are work push would leave behind (the CLI's own link folder is not). */
-export function uncommittedChanges(porcelain: string): string[] {
-    return porcelain
-        .split("\n")
-        .filter((line) => line.trim().length > 0)
-        .filter((line) => !/^.. "?\.spaceboy\//.test(line))
-}
+export { uncommittedChanges }
 
 /**
  * push sends the last commit only. Uncommitted work used to get a one-line

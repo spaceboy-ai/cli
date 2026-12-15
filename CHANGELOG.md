@@ -1,12 +1,125 @@
 # Changelog
 
+## 0.11.3 (2026-12-15)
+
+Added
+
+- `start --platforms ios|android|ios,android` turns the phone apps on in the
+  downloaded checkout: it sets `platforms` in `repobot.deploy.json` (the
+  field `platforms enable` writes on the server) and commits it, so the first
+  `push` carries the choice. Nothing is built or charged. `--json` adds
+  `platforms`. Refused with `--template blank` (no phone apps there).
+- `start` takes the command to run again after a login from
+  `SPACEBOY_START_RERUN` when it is set, so a wrapper such as
+  `create-spaceboy-app` names itself in the hint.
+- `add table|job|endpoint|env|migration` wires a table (migration, Drizzle
+  mirror, domain database, row-id prefix), a scheduled job (handler,
+  registry entry, `JOBS`), a public HTTP function (handler, lazy export,
+  optional site route), an `env.manifest.json` entry or a correctly named
+  migration into the project in the current folder. It runs the project's
+  own generators (`scripts/scaffold/add.mjs`, shipped with the starter), so
+  the edits match the starter version; it prints the files changed and the
+  next command, and running it again changes nothing. `--dry-run` reports
+  without writing; `--json` gives the result. A starter without the
+  generators is told to `kernel refresh`.
+- `push` runs `npm run check -- --fast` when the project's starter check
+  takes it (it skips the kernel-owned web packages' and the typed client's
+  typechecks); any other check runs as before.
+- `jobs run <name> [--environment development]` ticks a deployed
+  environment's scheduled jobs now (through its own scheduler, the call the
+  5-minute schedule makes) and follows `<name>`'s run in the job_runs table:
+  exit 0 when it SUCCEEDED, 1 with the job's error when it FAILED. It waits
+  for a deploy of the environment in progress first, so the tick never
+  reaches functions still rolling out. A job that already ran for its latest
+  due time is reported (`outcome: ALREADY_RAN`), not run again. `jobs runs
+  [name]` lists the runs. Needs the API of this release.
+- `deploys wait <id>` (and `deploys --deploy <id> --wait`) ends with where
+  the app answers, like `push`: `App:` and the endpoints, and `url` plus
+  `endpoints` in `--json`. It returns on the first read that says SUCCEEDED
+  (stage FINALIZING included).
+- `environments ios-bundle-id [environment] [--set <id> | --clear]` shows or
+  sets the iOS bundle ID an environment's backend uses as the native Sign in
+  with Apple audience and the APNs topic, so an app built on your own Mac
+  under your own bundle ID gets both. Default: the assigned
+  `com.spaceboy.<slug>`. Owner or admin (or the member whose development
+  environment it is); applies on the next deploy; `--json` gives the status.
+  With an App Store Connect key connected, an ID not registered in its Apple
+  team is refused; without one, the command warns which team (the Sign in
+  with Apple key's) the ID must belong to. It says what a wrong ID does
+  (native Sign in with Apple refused, iPhone push refused with
+  DeviceTokenNotForTopic; registrations are kept). In production, a change
+  to another Apple team needs `--confirm-team-change`: every Sign in with
+  Apple user gets a new Apple identity. Hosted iOS builds of your own ID
+  change nothing on that app on Apple (no Push Notifications change, no
+  public TestFlight link; internal testers only) unless you pass
+  `--allow-app-changes` (`--no-allow-app-changes` turns it off; any change
+  of ID turns it off). `build ios` prints what such a build skipped.
+- `start` sends one anonymous count to the API (a per-day total; nothing
+  about the person, machine or project). `SPACEBOY_TELEMETRY=0` or
+  `DO_NOT_TRACK=1` turns it off.
+- `admin funnel [--days 14]` (hidden; platform admins only) prints the
+  agent-marketing funnel per day: llms.txt and agent-docs fetches by
+  user-agent class, CLI starts, and projects created through the CLI.
+- `environments worker <environment> [--on|--off] [--confirm-charge <usd>]`
+  shows or changes the background worker of a production environment: one
+  always-on instance running the app's worker loop, off unless the project
+  declares `WORKER` and the add-on is on. The price is stated first and
+  charged only with `--confirm-charge` equal to it (exit 4 otherwise, nothing
+  charged); with no card it prints the one card link and waits. Status shows
+  whether the worker is on, declared and running.
+
+Changed
+
+- `push` runs the project's `npm run check` alongside the packing, the upload
+  and the server's preflight instead of before them, and waits for it only
+  before the commit and pull request: a push spends about the check's time
+  less (40 s down to 26 s measured with a 9 s check). A failing check still
+  stops the push with nothing committed, opened or merged, with the same
+  error (`CHECK_FAILED` / `CHECK_TIMEOUT`, now worded "Stopped before
+  merging"), and the uploaded adoption is cancelled. The check runs in its
+  own process group, which is killed when the push ends early (packing or
+  the upload failed), on Ctrl-C and SIGTERM, and when the CLI exits: nothing
+  of it outlives the push, and a failed upload no longer waits for it. When
+  the check passes, the folder is asked again: changes the check (or anyone)
+  made while it ran are named as not in the push.
+
+- `integrations signin github|google status` says, when nothing is
+  connected, that development environments sign in through Spaceboy's
+  shared development client (and which scopes it may request); `--json`
+  carries it as `development`. Production still needs your own client
+  (`connect`).
+- A charge an API key asks for (`billing publish`, `deploy --target
+  production`, `billing capacity add|auto`, `environments keep-warm`, the
+  worker, `topup --charge`) now waits for a person: with `--confirm-charge`
+  the server answers with one approval link, the command prints it (and a
+  `person_approval` JSON line with `--json`), waits, and repeats the request
+  once an owner or admin approves. `--confirm-charge` alone no longer charges
+  a card. No CLI change was needed for the wait (0.11.0 has it); the option
+  help says so.
+- `start --json` leads with `blocked` when the first development deploy
+  would be refused (`reason`, `message`, `ask`, `options` with `command`,
+  `costsMoney`, `deletesData`), and its `next` says to stop and ask the
+  person instead of "build, commit, push". `projects create` puts the same
+  `options` in `developmentDeploy` and sets `nextCommand` to null. A
+  `FREE_DEVELOPMENT_LIMIT` refusal from `push` no longer names
+  `billing publish` as the command to run (`error.action` is empty,
+  `details.usageBilling.options` lists the choices). A paid command is never
+  the default next step.
+- `projects show` takes `--project <id>` like other commands (the argument
+  still works; the folder's link is the default).
+
+Removed
+
+- The `repobot` bin name. It collided with the old `@repobot/cli` global
+  install (`EEXIST .../bin/repobot`); the command is `spaceboy`.
+
 ## 0.11.2 (2026-12-14)
 
 Changed
 
 - Package metadata for agents.
 
-## 0.11.1 (unreleased)
+## 0.11.1 (2026-12-11)
 
 Fixed
 

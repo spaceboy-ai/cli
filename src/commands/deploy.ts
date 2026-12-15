@@ -96,7 +96,7 @@ export function registerDeployCommands(program: Command): void {
         )
         .option(
             "--confirm-charge <usd>",
-            "production: confirm the monthly amount publishing a new project adds to the organization's card on file (must equal the stated price; without it the price is stated, nothing is charged, exit 4)",
+            "production: confirm the monthly amount publishing a new project adds to the organization's card on file (must equal the stated price; without it the price is stated, nothing is charged, exit 4); then a person approves the charge at the one link this prints, and the command waits and carries on",
         )
         .option(
             "--wait-for-payment",
@@ -398,14 +398,25 @@ export function registerDeployCommands(program: Command): void {
                 // with --json a deploy that did not succeed is one error value
                 // whose details are the deploy.
                 const waitedUnsuccessfully = options.wait === true && deploy.status !== "SUCCEEDED"
+                // A wait that succeeded ends with where the app answers, like
+                // `push`: SUCCEEDED (with stage FINALIZING, the post-success
+                // bookkeeping) is usable, so the wait returns on it at once.
+                const endpoints = options.wait === true && deploy.status === "SUCCEEDED" ? await deployEndpoints(deploy) : undefined
+                const url = endpoints?.appUrl ?? deploy.resultUrl ?? null
                 if (json && !waitedUnsuccessfully) {
                     printJson({
                         ...deploy,
+                        ...(options.wait === true && deploy.status === "SUCCEEDED" ? { url, ...(endpoints ? { endpoints } : {}) } : {}),
                         stageTimings: deployStageTimings(deploy),
                         ...(options.log ? { buildLog: log ?? null } : {}),
                     })
                 } else if (!json) {
                     printDeploys([deploy])
+                    if (endpoints) {
+                        printEndpoints(endpoints)
+                    } else if (options.wait === true && url !== null) {
+                        printLine(`App:        ${url}`)
+                    }
                     printDeployOutcome(deploy)
                     if (deploy.status === "FAILED") {
                         printLine(describeDeployFailure(deploy))

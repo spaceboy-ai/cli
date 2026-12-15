@@ -370,6 +370,20 @@ export interface RequestDeployData {
     userDidRequestEnvironmentDeploy: GqlDeploy
 }
 
+/**
+ * `spaceboy start`: asks the platform to deploy the untouched starter to the
+ * new project's development environment in the background. Null when the
+ * platform does not (switched off, or the project was already pushed to).
+ */
+export const requestStarterPredeployMutation = `
+  mutation CliRequestStarterPredeploy($input: UserDidRequestStarterPredeployInput!) {
+    userDidRequestStarterPredeploy(input: $input) { id status environmentId }
+  }
+`
+export interface RequestStarterPredeployData {
+    userDidRequestStarterPredeploy: { id: string; status: string; environmentId: string } | null
+}
+
 export const environmentDeploysQuery = `
   query CliDeploys($input: EnvironmentDeploysInput!) {
     environmentDeploys(input: $input) { ${deployFields} }
@@ -449,6 +463,39 @@ export interface RequestTeardownData {
     userDidRequestEnvironmentTeardown: GqlEnvironmentInfrastructure
 }
 
+export const requestJobsTickMutation = `
+  mutation CliRequestEnvironmentJobsTick($input: UserDidRequestEnvironmentJobsTickInput!) {
+    userDidRequestEnvironmentJobsTick(input: $input) { environmentId requestedAt }
+  }
+`
+export interface RequestJobsTickData {
+    userDidRequestEnvironmentJobsTick: { environmentId: string; requestedAt: string }
+}
+
+/** One claimed (job, due time) from the environment's job_runs ledger. */
+export interface GqlEnvironmentJobRun {
+    id: string
+    jobName: string
+    scheduledFor: string
+    startedAt: string
+    finishedAt: string | null
+    /** RUNNING, SUCCEEDED or FAILED. */
+    status: string
+    error: string | null
+}
+
+export const environmentJobRunsQuery = `
+  query CliEnvironmentJobRuns($input: EnvironmentJobRunsInput!) {
+    environmentJobRuns(input: $input) {
+      runs { id jobName scheduledFor startedAt finishedAt status error }
+      totalCount
+    }
+  }
+`
+export interface EnvironmentJobRunsData {
+    environmentJobRuns: { runs: GqlEnvironmentJobRun[]; totalCount: number }
+}
+
 export interface GqlBuildStageEvent {
     stage: string
     at: string
@@ -467,6 +514,8 @@ export interface GqlIosBuild {
     stageHistory: GqlBuildStageEvent[]
     githubRunUrl: string | null
     testflightUrl: string | null
+    /** What the build left out on purpose (own bundle ID without --allow-app-changes). */
+    notice?: string | null
     failureReason: string | null
     /** FAILED builds: CUSTOMER (the project's build) or PLATFORM (a step of Spaceboy's). */
     failureClass?: "CUSTOMER" | "PLATFORM" | null
@@ -494,7 +543,7 @@ export interface GqlAndroidBuild {
 
 const iosBuildFields = `
   id projectId environmentId environmentName kind status stage stageHistory { stage at }
-  githubRunUrl testflightUrl failureReason failureClass createdTime finishedAt
+  githubRunUrl testflightUrl notice failureReason failureClass createdTime finishedAt
 `
 
 const androidBuildFields = `
@@ -2591,6 +2640,88 @@ export const setEnvironmentKeepWarmMutation = `
 `
 export interface SetEnvironmentKeepWarmData {
     userDidSetEnvironmentKeepWarm: GqlEnvironmentKeepWarm
+}
+
+/** The background worker of one environment (production of a published project only). */
+export interface GqlEnvironmentWorker {
+    environmentId: string
+    projectId: string
+    mode: "SANDBOX" | "DEVELOPMENT" | "PRODUCTION"
+    /** The add-on is on. */
+    enabled: boolean
+    /** The project's repobot.deploy.json declares WORKER (null: not known). */
+    declared: boolean | null
+    /** The production deploy has the worker function (null: not known). */
+    deployed: boolean | null
+    /** Cloud Run holds the worker's one always-on instance, ready (null: not known). */
+    running: boolean | null
+    billing: "BILLED" | "COMPLIMENTARY" | "NOT_AVAILABLE"
+    /** What the worker costs a month (null: cannot be shown right now; 0: complimentary). */
+    monthlyPriceUsd: number | null
+    /** What this change added to the monthly bill (charged now, prorated). */
+    chargedMonthlyUsd: number
+    note: string
+    receipt: string | null
+    nextCommand: string | null
+}
+
+const environmentWorkerFields =
+    "environmentId projectId mode enabled declared deployed running billing monthlyPriceUsd chargedMonthlyUsd note receipt nextCommand"
+
+export const environmentWorkerQuery = `
+  query CliEnvironmentWorker($input: EnvironmentWorkerInput!) {
+    environmentWorker(input: $input) { ${environmentWorkerFields} }
+  }
+`
+export interface EnvironmentWorkerData {
+    environmentWorker: GqlEnvironmentWorker
+}
+
+export const setEnvironmentWorkerMutation = `
+  mutation CliSetEnvironmentWorker($input: UserDidSetEnvironmentWorkerInput!) {
+    userDidSetEnvironmentWorker(input: $input) { ${environmentWorkerFields} }
+  }
+`
+export interface SetEnvironmentWorkerData {
+    userDidSetEnvironmentWorker: GqlEnvironmentWorker
+}
+
+/** `environmentIosBundleId` / `userDidSetEnvironmentIosBundleId`. */
+export interface GqlEnvironmentIosBundleId {
+    environmentId: string
+    projectId: string
+    mode: "SANDBOX" | "DEVELOPMENT" | "PRODUCTION"
+    /** What the deployed backend uses: the environment's own, else the assigned one (null only before the first deploy). */
+    bundleId: string | null
+    customBundleId: string | null
+    assignedBundleId: string | null
+    /** Hosted iOS builds may turn on Push Notifications and open the public TestFlight link (always for the assigned ID). */
+    allowAppChanges: boolean
+    note: string
+    nextCommand: string | null
+    /** After a change: the Apple team the ID must belong to, what a wrong ID does, production identities. */
+    warnings: string[]
+}
+
+const environmentIosBundleIdFields =
+    "environmentId projectId mode bundleId customBundleId assignedBundleId allowAppChanges note nextCommand warnings"
+
+export const environmentIosBundleIdQuery = `
+  query CliEnvironmentIosBundleId($input: EnvironmentIosBundleIdInput!) {
+    environmentIosBundleId(input: $input) { ${environmentIosBundleIdFields} }
+  }
+`
+export interface EnvironmentIosBundleIdData {
+    environmentIosBundleId: GqlEnvironmentIosBundleId
+}
+
+export const setEnvironmentIosBundleIdMutation = `
+  mutation CliSetEnvironmentIosBundleId($input: UserDidSetEnvironmentIosBundleIdInput!) {
+    userDidSetEnvironmentIosBundleId(input: $input) { ${environmentIosBundleIdFields} }
+  }
+`
+export interface SetEnvironmentIosBundleIdData {
+    userDidSetEnvironmentIosBundleId: GqlEnvironmentIosBundleId
 }
 
 export const projectSecretsQuery = `

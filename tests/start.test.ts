@@ -32,10 +32,13 @@ function queries(): string[] {
     return fetchMock.mock.calls.map((call) => String((call[1] as { body?: string } | undefined)?.body ?? ""))
 }
 
-function starterTarball(): string {
+function starterTarball(manifest?: object): string {
     const archiveRoot = join(scratch, "archive")
     mkdirSync(join(archiveRoot, "owner-repo-abc1234"), { recursive: true })
     writeFileSync(join(archiveRoot, "owner-repo-abc1234", "AGENTS.md"), "# Agents\n")
+    if (manifest !== undefined) {
+        writeFileSync(join(archiveRoot, "owner-repo-abc1234", "repobot.deploy.json"), `${JSON.stringify(manifest, null, 4)}\n`)
+    }
     const tarball = join(scratch, "repo.tar.gz")
     execFileSync("tar", ["-czf", tarball, "-C", archiveRoot, "owner-repo-abc1234"])
     return tarball
@@ -43,9 +46,9 @@ function starterTarball(): string {
 
 const account = { id: "acct_1", name: "x", slug: "x", planCode: "FREE", billingStatus: "NONE", projectCount: 0, maxProjects: 10, canUseApi: true, paidSiteQuantity: 0, paidAppQuantity: 0 }
 
-function mockStarterDownload(): void {
+function mockStarterDownload(manifest?: object): void {
     mockGraphql({ createProjectSourceDownload: { url: "https://codeload.test/x", ref: "main", expiresAt: "x" } })
-    fetchMock.mockResolvedValueOnce({ ok: true, status: 200, body: Readable.toWeb(createReadStream(starterTarball())) })
+    fetchMock.mockResolvedValueOnce({ ok: true, status: 200, body: Readable.toWeb(createReadStream(starterTarball(manifest))) })
 }
 
 const loginCreated = {
@@ -185,6 +188,55 @@ describe("spaceboy start", () => {
         expect(JSON.parse(readFileSync(join(scratch, "config.json"), "utf8")).accountId).toBe("acct_team")
     })
 
+    it("asks the platform to deploy the untouched starter right after the download, says so and does not wait for it", async () => {
+        process.env["SPACEBOY_API_KEY"] = "rbk_test"
+        mockGraphql({ currentUser: { id: "u1", email: "a@b.test", username: "a", currentAccount: account, accounts: [account] } })
+        mockGraphql({ createProject: { id: "prj_5", accountId: "acct_1", name: "notes", environmentCount: 0, createdTime: "x" } })
+        mockGraphql({ deployAdmissionCheck: { admitted: true, mainHeadSha: null } })
+        mockStarterDownload()
+        mockGraphql({ userDidRequestStarterPredeploy: { id: "edp_starter", status: "QUEUED", environmentId: "env_dev" } })
+
+        expect(await run(["start", "--name", "notes"])).toBe(0)
+
+        const sent = queries()
+        const request = JSON.parse(sent.find((query) => query.includes("userDidRequestStarterPredeploy("))!)
+        expect(request.variables.input).toEqual({ projectId: "prj_5" })
+        // Asked once, and nothing polls the deploy afterwards.
+        expect(sent.filter((query) => query.includes("userDidRequestStarterPredeploy(")).length).toBe(1)
+        expect(sent.some((query) => query.includes("environmentDeployById"))).toBe(false)
+        expect(stderrLines.join("")).toContain("Deploying the untouched starter to development in the background (deploy edp_starter)")
+        expect(stdoutLines.join("")).toContain("spaceboy push")
+    })
+
+    it("--json carries the starter deploy; a server that does not do it (null) or does not know the mutation changes nothing", async () => {
+        process.env["SPACEBOY_API_KEY"] = "rbk_test"
+        mockGraphql({ currentUser: { id: "u1", email: "a@b.test", username: "a", currentAccount: account, accounts: [account] } })
+        mockGraphql({ createProject: { id: "prj_6", accountId: "acct_1", name: "one", environmentCount: 0, createdTime: "x" } })
+        mockGraphql({ deployAdmissionCheck: { admitted: true, mainHeadSha: null } })
+        mockStarterDownload()
+        mockGraphql({ userDidRequestStarterPredeploy: { id: "edp_6", status: "QUEUED", environmentId: "env_dev" } })
+        expect(await run(["--json", "start", "--name", "one"])).toBe(0)
+        expect(JSON.parse(stdoutLines.join(""))).toMatchObject({ projectId: "prj_6", starterDeploy: { id: "edp_6", status: "QUEUED" } })
+
+        for (const [name, answer] of [
+            ["two", () => mockGraphql({ userDidRequestStarterPredeploy: null })],
+            ["three", () => mockGraphql(undefined, [{ message: 'Cannot query field "userDidRequestStarterPredeploy" on type "Mutation".', extensions: { code: "GRAPHQL_VALIDATION_FAILED" } }])],
+        ] as const) {
+            stdoutLines = []
+            stderrLines = []
+            mockGraphql({ currentUser: { id: "u1", email: "a@b.test", username: "a", currentAccount: account, accounts: [account] } })
+            mockGraphql({ createProject: { id: `prj_${name}`, accountId: "acct_1", name, environmentCount: 0, createdTime: "x" } })
+            mockGraphql({ deployAdmissionCheck: { admitted: true, mainHeadSha: null } })
+            mockStarterDownload()
+            answer()
+            expect(await run(["--json", "start", "--name", name])).toBe(0)
+            const result = JSON.parse(stdoutLines.join(""))
+            expect(result.projectId).toBe(`prj_${name}`)
+            expect(result.starterDeploy).toBeUndefined()
+            expect(stderrLines.join("")).not.toContain("untouched starter")
+        }
+    })
+
     it("with an organization already, creates none", async () => {
         process.env["SPACEBOY_API_KEY"] = "rbk_test"
         mockGraphql({ currentUser: { id: "u1", email: "a@b.test", username: "a", currentAccount: { ...account, name: "Mine" }, accounts: [] } })
@@ -215,6 +267,70 @@ describe("spaceboy start", () => {
 
         expect(await run(["start", "--name", "notes"])).toBe(2)
         expect(fetchMock).not.toHaveBeenCalled()
+    })
+
+    it("--platforms writes the phone apps into repobot.deploy.json and commits them; a rerun changes nothing", async () => {
+        process.env["SPACEBOY_API_KEY"] = "rbk_test"
+        mockGraphql({ currentUser: { id: "u1", email: "a@b.test", username: "a", currentAccount: account, accounts: [account] } })
+        mockGraphql({ createProject: { id: "prj_5", accountId: "acct_1", name: "notes", environmentCount: 0, createdTime: "x" } })
+        mockGraphql({ deployAdmissionCheck: { admitted: true, mainHeadSha: null } })
+        mockStarterDownload({ templateKey: "repobot-auth", capabilities: ["AUTH"] })
+
+        expect(await run(["--json", "start", "--name", "notes", "--platforms", "android,IOS"])).toBe(0)
+
+        const dir = join(scratch, "notes")
+        const result = JSON.parse(stdoutLines.join(""))
+        expect(result).toMatchObject({ projectId: "prj_5", dir, platforms: ["WEB", "IOS", "ANDROID"] })
+        expect(result.nextSteps[0]).toBe("cd notes")
+        expect(result.nextSteps).toEqual(expect.arrayContaining([expect.stringContaining("spaceboy push"), expect.stringContaining("Xcode")]))
+        const manifest = JSON.parse(readFileSync(join(dir, "repobot.deploy.json"), "utf8"))
+        expect(manifest).toEqual({ templateKey: "repobot-auth", capabilities: ["AUTH"], platforms: ["WEB", "IOS", "ANDROID"] })
+        const log = execFileSync("git", ["-C", dir, "log", "--format=%s"], { encoding: "utf8" }).trim().split("\n")
+        expect(log[0]).toBe("Turn on the iOS and Android apps")
+        expect(log).toHaveLength(2)
+        expect(execFileSync("git", ["-C", dir, "status", "--porcelain"], { encoding: "utf8" })).toBe("")
+
+        stdoutLines = []
+        fetchMock.mockReset()
+        expect(await run(["--json", "start", "--name", "notes", "--platforms", "ios"])).toBe(0)
+        expect(fetchMock).not.toHaveBeenCalled()
+        expect(JSON.parse(stdoutLines.join(""))).toMatchObject({ projectId: "prj_5", platforms: ["WEB", "IOS", "ANDROID"] })
+        expect(execFileSync("git", ["-C", dir, "log", "--format=%s"], { encoding: "utf8" }).trim().split("\n")).toHaveLength(2)
+    })
+
+    it("--platforms refuses an unknown platform and the blank starter before any request", async () => {
+        process.env["SPACEBOY_API_KEY"] = "rbk_test"
+        expect(await run(["--json", "start", "--name", "notes", "--platforms", "windows"])).toBe(2)
+        expect(JSON.parse(stdoutLines.join("")).error.message).toContain('Unknown platform "windows"')
+        expect(await run(["start", "--name", "notes", "--platforms", "ios", "--template", "blank"])).toBe(2)
+        expect(fetchMock).not.toHaveBeenCalled()
+    })
+
+    it("--platforms without a manifest in the checkout names the API command instead", async () => {
+        process.env["SPACEBOY_API_KEY"] = "rbk_test"
+        mockGraphql({ currentUser: { id: "u1", email: "a@b.test", username: "a", currentAccount: account, accounts: [account] } })
+        mockGraphql({ createProject: { id: "prj_6", accountId: "acct_1", name: "notes", environmentCount: 0, createdTime: "x" } })
+        mockGraphql({ deployAdmissionCheck: { admitted: true, mainHeadSha: null } })
+        mockStarterDownload()
+
+        expect(await run(["--json", "start", "--name", "notes", "--platforms", "ios"])).toBe(0)
+
+        const result = JSON.parse(stdoutLines.join(""))
+        expect(result.platforms).toBeNull()
+        expect(result.next).toContain("spaceboy platforms enable ios")
+    })
+
+    it("SPACEBOY_START_RERUN names the command a wrapper wants run again", async () => {
+        process.env["SPACEBOY_START_RERUN"] = "npx create-spaceboy-app notes --ios"
+        try {
+            mockGraphql(loginCreated)
+            expect(await run(["--json", "start", "--name", "notes"])).toBe(3)
+            const refused = JSON.parse(stdoutLines.join(""))
+            expect(refused.error.details.next).toBe("npx create-spaceboy-app notes --ios")
+            expect(refused.error.message).toContain("Then run `npx create-spaceboy-app notes --ios` again")
+        } finally {
+            delete process.env["SPACEBOY_START_RERUN"]
+        }
     })
 
     it("projects create maps --template full-stack to the full-stack starter's key", async () => {
