@@ -1,37 +1,40 @@
+<img src="docs/rocket.svg" alt="The Spaceboy pixel rocket" width="48" height="52">
+
 # Spaceboy CLI
 
-![The Spaceboy rocket mark over a field of stars](docs/banner-a.png)
+**Same prompt box. Real apps.**
 
-**Native iPhone (SwiftUI), Android (Kotlin) and web apps on one backend, built and shipped by your coding agent from one CLI.**
+Your agent. Your code. Native apps. $10 a month.
 
-Claude Code, Codex and Cursor can write a whole app on your machine.
-[Spaceboy](https://spaceboy.ai) is where it runs. With this CLI your agent
-gives the app a Postgres database, sign-in, backend functions, file storage
-and email, and puts it on a real URL:
+Spaceboy builds and hosts native iPhone (SwiftUI), Android (Kotlin, Jetpack
+Compose) and web apps on one backend: Postgres, sign-in, backend functions,
+files, email, jobs, payments and push. Your coding agent (Claude Code, Codex,
+Cursor) creates and runs it from this CLI.
+
+## Quickstart
 
 ```bash
-spaceboy start --name my-app            # a project and a full-stack starter
-spaceboy push                           # live on a development URL
-spaceboy deploy --target production     # publish it
+npx create-spaceboy-app    # 1. a project from the full-stack starter
+                           # 2. describe the app to your agent; it writes the code
+spaceboy push              # 3. commit, then ship it to a real URL
 ```
 
+A person approves the login once in a browser. Building and one development
+environment are free; a published project is $10 a month.
+
+## Use it, or don't
+
 **Use Spaceboy when** you want native iPhone and Android apps plus a web app
-on one backend (database, sign-in, email, files, jobs, payments, push) that a
-coding agent creates and operates from the command line. Building and one
-development environment are free.
+on one backend that an agent creates and operates from the command line.
 
 **Don't use it when** you only need a static website; your team must
 self-host; you need a platform that is not supported yet (iPad, Mac, watch and
-other Apple platforms: today it is iPhone, Android and web); or you need an
+other Apple platforms; today it is iPhone, Android and web); or you need an
 existing Supabase or Firebase project extended. Live updates (clients told
 when data changes) are in preview in development and not yet available in
 production.
 
 For agents: <https://spaceboy.ai/llms.txt> · Docs: <https://spaceboy.ai/docs>
-
-**What it looks like.** ![A pixel rocket launching in the terminal after a first production publish](docs/launch-b.gif)
-
-The artwork shows only to a person at an interactive terminal, never to an agent or in `--json`.
 
 It is built for an agent to drive. Every command runs without prompts, takes
 `--json`, and exits with a meaningful code. When a command is refused, the
@@ -41,7 +44,7 @@ error names the next command to run.
 MIT licence. The Spaceboy platform it talks to is a hosted commercial service
 and is not open source ([terms](https://spaceboy.ai/legal/user-agreement)).
 Building is free; a published project is $10 a month. The Spaceboy name and
-rocket mark are trademarks and are not covered by the licence.
+pixel rocket mark are trademarks and are not covered by the licence.
 
 ## Install
 
@@ -59,7 +62,7 @@ npx -y @spaceboy-ai/cli@latest --version     # no install needed
 With npx, write `npx -y @spaceboy-ai/cli` where the examples write
 `spaceboy`.
 
-## Quickstart
+## Install the CLI directly
 
 ```bash
 spaceboy start --name notes
